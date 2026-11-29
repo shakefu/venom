@@ -14,9 +14,8 @@ type codedError struct {
 func (e *codedError) Error() string  { return e.msg }
 func (e *codedError) ErrorCode() int { return e.code }
 
-// TestErrorExitCode verifies the error-to-exit-code mapping for rules
-// CommandSucceeds, CommandFailsWithCode, and CommandFailsDefault in
-// venom.allium.
+// TestErrorExitCode verifies the error-to-exit-code mapping in
+// runtime@CommandCompletion.
 func TestErrorExitCode(t *testing.T) {
 	tests := []struct {
 		name string

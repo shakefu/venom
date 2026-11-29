@@ -8,8 +8,8 @@ import (
 	"github.com/spf13/viper"
 )
 
-// TestPositionalArgRuntimeResolution verifies rules ResolvePositionalArgValue
-// and ValidateRequiredPositionalArgs in venom.allium. It exercises all four
+// TestPositionalArgRuntimeResolution verifies parameters@ValueResolution
+// and parameters@RequiredValidation. It exercises all four
 // resolution paths inside makeRunFunc:
 //   - variadic with args present  → args[position:]
 //   - variadic with no args       → empty []string

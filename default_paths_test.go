@@ -8,9 +8,8 @@ import (
 	"github.com/spf13/viper"
 )
 
-// TestDefaultConfigPathsAreSearched verifies the spec config
-// `default_config_paths: Set<String> = {".", "$HOME"}` in venom.allium:120-122
-// is honoured: when an appConfig has no explicit configPaths, setupViper
+// TestDefaultConfigPathsAreSearched verifies ConfigurationProcedure in
+// runtime.yass.yaml: when an appConfig has no explicit configPaths, setupViper
 // searches the current directory.
 //
 // We assert this by writing a config file into a temp dir, chdir'ing into

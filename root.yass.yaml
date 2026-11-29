@@ -1,0 +1,59 @@
+# yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
+---
+description: >
+  Venom is a Go CLI framework that turns annotated functions into commands, their
+  parameters into flags or positional arguments, and their declaration names into CLI
+  names. This specification describes the behavior of the checked-in runtime, global
+  registry, generator, and standalone generator command, including their error paths,
+  panics, parsing fallbacks, and extension points. It supersedes the converted draft
+  and describes the checked-in behavior and tests.
+version: v1
+related:
+- README.md
+---
+spec: Venom
+INPUT:
+- MUST: accept annotated Go functions as declarations of CLI commands
+  SEE: generation@FunctionRegistration
+- MUST: parse function and parameter comment annotations
+  SEE: generation@AnnotationParsing
+- MUST: derive command paths from Go function names
+  SEE: naming@CommandNaming
+- MUST: derive flag names from Go parameter names
+  SEE: naming@ParameterNaming
+RETURN:
+- MUST: construct reusable Apps with ordered options
+  SEE: runtime@New
+- MUST: provide a reusable App configuration holder
+  SEE: runtime@App
+- MUST: organize registered functions into an executable command tree
+  SEE: runtime@CommandTree
+- MUST: provide a package-level Execute convenience entry point
+  SEE: runtime@Execute
+- MUST: provide full CLI dispatch through App.Execute
+  SEE: runtime@App.Execute
+- MUST: provide constructed artifacts through App.Build
+  SEE: runtime@App.Build
+- MUST: resolve a nonempty application version
+  SEE: runtime@Version
+- MUST: provide the standalone venom generator command
+  SEE: cli@VenomCli
+SIDE-EFFECT:
+- WHEN: code generation is requested for a directory
+  MUST: produce venom_gen.go registrations for discovered Execute and Build functions
+  SEE: generation@Generate
+- MUST: register generated function metadata for runtime lookup
+  SEE: registry@Register
+- MUST: invoke command functions with resolved context, flags, and positional arguments
+  SEE: runtime@CommandInvocation
+INVARIANT:
+- MUST: derive environment-variable names from the configured prefix and flag name
+  SEE: naming@EnvironmentNaming
+- MUST: resolve flag and positional values by the runtime's conversion rules
+  SEE: parameters@ValueResolution
+- MUST: enforce required flags and positional arguments by the runtime's validation rules
+  SEE: parameters@RequiredValidation
+- MUST: support developer-supplied cobra and viper extension callbacks
+  SEE: runtime@Extensions
+- MUST: select process exit codes through the common error policy
+  SEE: runtime@CommandCompletion

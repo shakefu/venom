@@ -106,7 +106,7 @@ Functions become commands. Parameters become flags. Parameters annotated with `@
 | `[]string` | `--tags a,b,c` | Comma-separated |
 | `time.Duration` | `--timeout 30s` | `time.ParseDuration` |
 
-Unsupported types are silently ignored — the parameter will not appear as a flag.
+Unsupported types do not register a flag. If command execution reaches such a parameter, Venom returns an unsupported parameter type error.
 Positional arguments (`@arg`) support the same types, with variadic args restricted to `[]string`.
 <!-- /AI-GENERATED -->
 
@@ -271,7 +271,7 @@ app := venom.New(
 app.Execute(serve, initProject)
 ```
 
-Callbacks fire after Venom completes its internal setup (env prefix, config paths, config file read, command tree, persistent flag binding) and before the CLI dispatches. A non-nil return aborts: during `Execute` the error is printed to stderr and the process exits 1; during `Build` the error is returned to the caller.
+Callbacks fire after Venom completes its internal setup (env prefix, config paths, config file read, command tree, persistent flag binding) and before the CLI dispatches. A non-nil return aborts: `Execute` handles the error with its standard error exit policy; `Build` returns the error to the caller with no artifacts.
 
 > If you call `v.Unmarshal(&cfg)` inside `WithViper`, remember that viper uses `mapstructure` tags, not `yaml` or `json`.
 
@@ -317,7 +317,7 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
 
 ## Documentation
 
-- [Allium specification](venom.allium) — formal domain specification
+- [Yass specification](root.yass.yaml) — implementation-aligned behavioral specification
 - Examples in [`example/`](example/):
   - [`basic/`](example/basic/) — flags, positional args, and the simplest `venom.Execute` entry point
   - [`subcommands/`](example/subcommands/) — underscore-named functions producing a command hierarchy (`serve_http` → `serve http`, `db_migrate` → `db migrate`)
@@ -349,7 +349,7 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
 — Variadic positional arguments must be typed `[]string`. Other slice types are not supported.
 
 **A parameter does not appear as a flag**
-— The parameter's Go type is not in the supported set (`string`, `int`, `int64`, `float64`, `bool`, `[]string`, `time.Duration`). Unsupported types are silently ignored. Use a supported type and parse inside the function body.
+— The parameter's Go type is not in the supported set (`string`, `int`, `int64`, `float64`, `bool`, `[]string`, `time.Duration`). Unsupported types do not register a flag and return an error if command execution reaches them. Use a supported type and parse inside the function body.
 
 **Duplicate short flag panic at startup**
 — Two parameters on the same command share the same `@short` letter. Cobra panics when duplicate shorthand flags are registered. Use unique `@short` values or remove the duplicate.

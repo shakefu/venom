@@ -6,7 +6,7 @@ import (
 )
 
 // TestResolveEffectiveVersion verifies the version fallback chain described by
-// rule ResolveAppVersion in venom.allium:
+// runtime@Version in runtime.yass.yaml:
 //
 //  1. Explicit App.version (set via WithVersion).
 //  2. runtime/debug.ReadBuildInfo().Main.Version, if set and not "(devel)".

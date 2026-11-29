@@ -1,0 +1,62 @@
+# yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
+---
+description: >
+  Naming derivations shared by generation and runtime: Go function names become command
+  paths, Go parameter names become kebab-case flags, and app prefixes with flag names
+  become environment-variable keys.
+version: v1
+---
+spec: CommandNaming
+INPUT:
+- MUST: accept a Go function name, optionally qualified by a package path
+RETURN:
+- MUST: derive the command path by CommandPathDerivation
+  USES: CommandPathDerivation
+- USES: FlagNameDerivation
+---
+spec: ParameterNaming
+INPUT:
+- MUST: accept a Go parameter name
+RETURN:
+- MUST: derive the flag name by FlagNameDerivation
+  USES: FlagNameDerivation
+---
+spec: EnvironmentNaming
+INPUT:
+- MUST: accept an environment prefix and a flag name
+RETURN:
+- MUST: derive the environment-variable key by EnvironmentKeyDerivation
+  USES: EnvironmentKeyDerivation
+---
+design: CommandPathDerivation
+type: algorithm
+content: |
+  Remove everything through the last dot, thereby stripping any package prefix.
+  When the remaining name is empty, return a nil path.
+  Split the remaining name on every underscore.
+  Discard empty segments produced by leading, trailing, or repeated underscores.
+  Convert each remaining segment with FlagNameDerivation and preserve segment order.
+  Return nil when no nonempty segment remains.
+  Examples: main.serve_tls becomes serve tls; main.initProject becomes init-project;
+  a__b becomes a b; ___ becomes a nil path.
+---
+design: FlagNameDerivation
+type: algorithm
+content: |
+  Return an empty string for empty input.
+  Iterate over Unicode runes rather than bytes.
+  For each uppercase rune after the first, insert one hyphen when the previous rune is
+  lowercase or the following rune exists and is lowercase.
+  Lowercase every uppercase rune and copy every other rune unchanged.
+  Examples: serverPort becomes server-port; TLSConfig becomes tls-config;
+  useTLSConfig becomes use-tls-config; URL becomes url; useHTTPS becomes use-https.
+---
+design: EnvironmentKeyDerivation
+type: algorithm
+content: |
+  Replace every hyphen in the flag name with one underscore and uppercase the result.
+  Leave the supplied prefix unchanged.
+  When the prefix is empty, return the transformed flag name alone.
+  Otherwise, return the prefix, one underscore, and the transformed flag name.
+  Examples: prefix MYAPP and flag server-port become MYAPP_SERVER_PORT; an empty prefix
+  and flag server-port become SERVER_PORT; prefix custom remains lowercase.

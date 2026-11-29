@@ -162,7 +162,7 @@ func TestViperExtensionReceivesInstance(t *testing.T) {
 	}
 }
 
-// TestExtensionFailureAbortsExecute verifies rule ExtensionFailureAbortsExecute:
+// TestExtensionFailureAbortsExecute verifies runtime@App.Execute:
 // a non-nil error from an extension during Execute aborts the run; the
 // remaining extensions and fang.Execute are skipped.
 //
@@ -187,7 +187,7 @@ func TestExtensionFailureAbortsExecute(t *testing.T) {
 	}
 }
 
-// TestExtensionFailureAbortsBuild verifies rule ExtensionFailureAbortsBuild:
+// TestExtensionFailureAbortsBuild verifies runtime@App.Build:
 // a non-nil error from an extension during Build returns the error to the
 // caller and produces no artifacts (cobra root and viper instance are nil).
 func TestExtensionFailureAbortsBuild(t *testing.T) {

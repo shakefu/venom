@@ -1,0 +1,282 @@
+# yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
+---
+description: >
+  The observed Venom runtime contract: App construction and options, fresh preparation,
+  viper setup and flag binding, command-tree construction and invocation, extension
+  application, Execute and Build, version resolution, and exit-code selection.
+version: v1
+---
+spec: New
+INPUT:
+- MUST: accept zero or more Option values
+- MUST: support the option effects AppOptions catalogues
+  USES: AppOptions
+RETURN:
+- MUST: return a non-nil App holding the configuration AppConfiguration describes
+  USES: AppConfiguration
+- MUST: apply options in argument order after installing the default configuration
+INVARIANT:
+- MUST: let each later scalar option replace the value an earlier option assigned
+- MUST: append cobra and viper extensions rather than replace earlier extensions
+---
+spec: App
+RETURN:
+- MUST: denote a reusable configuration holder for Execute and Build
+INVARIANT:
+- MUST: remain reusable across Execute and Build calls
+- MUST: produce a fresh cobra tree and viper instance for each Execute or Build call
+- MUST-NOT: retain a command tree or resolved version in the App configuration between calls
+---
+spec: Execute
+INPUT:
+- MUST: accept the same function values as App.Execute
+SIDE-EFFECT:
+- MUST: behave as New followed by App.Execute on those function values
+  SEE: App.Execute
+---
+spec: App.Execute
+INPUT:
+- MUST: accept function values and resolve their registered metadata
+  CONFORMS: registry@MetadataLookup::RETURN
+- MUST: run the shared preparation pipeline before dispatch
+  USES: AppPreparation
+- MUST: configure viper and executing-command flag binding during preparation
+  CONFORMS: Configuration
+ERROR:
+- WHEN: metadata resolution, viper setup, an extension, or fang dispatch returns an error
+  MUST: print that error to standard error
+- WHEN: metadata resolution, viper setup, an extension, or fang dispatch returns an error
+  MUST: exit with the code ExitCodePolicy selects for that error
+  USES: ExitCodePolicy
+SIDE-EFFECT:
+- WHEN: preparation succeeds
+  MUST: dispatch the constructed root through fang with a background context and fang.WithVersion carrying the resolved version
+- WHEN: preparation and dispatch succeed
+  MUST: return normally without calling os.Exit
+INVARIANT:
+- MUST: treat every error returned by metadata resolution, preparation, or dispatch as covered by the guarded ERROR obligations
+---
+spec: App.Build
+INPUT:
+- MUST: accept function values and resolve their registered metadata
+  CONFORMS: registry@MetadataLookup::RETURN
+- MUST: run the shared preparation pipeline before returning artifacts
+  USES: AppPreparation
+- MUST: configure viper and executing-command flag binding during preparation
+  CONFORMS: Configuration
+RETURN:
+- WHEN: preparation succeeds
+  MUST: return the constructed cobra root, viper instance, and a nil error
+ERROR:
+- WHEN: metadata resolution, viper setup, or an extension returns an error
+  MUST: return a nil cobra root, a nil viper instance, and that error
+INVARIANT:
+- MUST-NOT: dispatch the constructed command through fang or cobra
+---
+spec: Configuration
+INPUT:
+- MUST: accept an App configuration and a fresh viper instance
+RETURN:
+- MUST: configure environment and config-file behavior by ConfigurationProcedure
+  USES: ConfigurationProcedure
+- MUST: bind executing-command flags and environment values by FlagBindingProcedure
+  USES: FlagBindingProcedure
+- USES: naming@EnvironmentKeyDerivation
+ERROR:
+- WHEN: viper returns a config-file error other than viper.ConfigFileNotFoundError
+  MUST: return that error and abort preparation
+INVARIANT:
+- MUST: use the kebab-case flag name unchanged as the config-file key
+- MUST-NOT: return an error from BindPFlag or BindEnv to the command
+---
+spec: CommandTree
+INPUT:
+- MUST: accept an application name, ordered function metadata, and a viper instance
+RETURN:
+- MUST: return a root cobra command whose Use is the application name
+- MUST: build each registered command with the shape CommandShape defines
+  USES: CommandShape
+- MUST: append positional usage and install argument validation by PositionalArgumentCounts
+  USES: parameters@PositionalArgumentCounts
+- MUST: create a placeholder without RunE for every missing intermediate path segment
+- MUST: reuse an existing intermediate command whose name matches the next path segment
+- MUST: permit an executable command to have child commands
+- MUST: attach every final command without deduplicating equal final paths
+ERROR:
+- WHEN: registered metadata has an empty command path
+  MUST: panic while selecting the final path segment
+---
+spec: CommandInvocation
+INPUT:
+- MUST: accept function metadata, a viper instance, a cobra command, and positional text
+- MUST: resolve flags and positional arguments before invoking the function
+  CONFORMS: parameters@ValueResolution
+- MUST: validate required flags and positional arguments before invoking the function
+  CONFORMS: parameters@RequiredValidation
+RETURN:
+- MUST: invoke the function through reflection with context, flag values, and positional values in that order
+- WHEN: the cobra command has a nil context
+  MUST: supply context.Background as the injected context
+- WHEN: the function returns no values or its last value is nil
+  MUST: return nil
+- WHEN: the function's last returned error is non-nil
+  MUST: return that error
+ERROR:
+- WHEN: reflection cannot call the function with the injected values or read its last result as an error
+  MUST: panic rather than convert the signature failure into an error
+---
+spec: Extensions
+INPUT:
+- MUST: accept callbacks registered through WithCobra or WithViper, including nil callbacks
+RETURN:
+- MUST: assign each extension its zero-based position in the App's declaration list
+SIDE-EFFECT:
+- MUST: invoke extensions by ExtensionApplication
+  USES: ExtensionApplication
+- WHEN: an extension targets cobra
+  MUST: pass the constructed cobra root to its non-nil callback
+- WHEN: an extension targets viper
+  MUST: pass the per-app viper instance to its non-nil callback
+- MUST: preserve callback mutations in the artifacts returned or dispatched
+INVARIANT:
+- MUST: assign extension positions densely from zero through one less than the extension count
+---
+spec: Version
+INPUT:
+- MUST: accept an explicit version that may be empty
+- MUST: accept build information whose main version and VCS revision may be empty
+- MUST: accept the current time for the final fallback
+RETURN:
+- MUST: resolve the version by VersionResolution
+  USES: VersionResolution
+- MUST: assign the resolved version to root.Version before extensions run
+INVARIANT:
+- MUST-NOT: resolve the version to an empty string
+---
+spec: CommandCompletion
+INPUT:
+- MUST: accept a nil error, an error implementing ExitCoder, or any other error
+RETURN:
+- MUST: select a process code by ExitCodePolicy
+  USES: ExitCodePolicy
+INVARIANT:
+- MUST: pass coded values through unchanged, including zero and negative values
+---
+design: AppOptions
+type: catalog
+content:
+  WithName:
+    effect: set appName to the supplied string
+    empty_behavior: leave appName empty
+  WithEnvPrefix:
+    effect: set envPrefix to the supplied string
+    empty_behavior: derive the prefix during viper setup and flag binding
+  WithVersion:
+    effect: set version to the supplied string
+    empty_behavior: resolve the version through the fallback chain
+  WithConfigName:
+    effect: set configName to the supplied string
+    empty_behavior: derive the config name during viper setup
+  WithConfigPaths:
+    effect: replace configPaths with the supplied path slice
+    empty_behavior: use the default paths when the resulting slice has length zero
+  WithCobra:
+    effect: append a cobra extension at the current extension count
+    empty_behavior: store a nil callback and skip it during application
+  WithViper:
+    effect: append a viper extension at the current extension count
+    empty_behavior: store a nil callback and skip it during application
+---
+design: AppConfiguration
+type: schema
+format: text
+content: |
+  appName: filepath.Base(os.Args[0]) when os.Args is nonempty; otherwise "app".
+  envPrefix: initially empty.
+  version: initially empty.
+  configPaths: initially empty, causing [".", "$HOME"] to be used during setup.
+  configName: initially empty, causing "." followed by appName to be used during setup.
+  extensions: initially empty and ordered by option declaration.
+---
+design: AppPreparation
+type: procedure
+content: |
+  1. Resolve every supplied function to registered metadata, aborting on the first error.
+  2. Create a fresh viper instance and configure it, aborting on a config-file error.
+  3. Build a fresh cobra command tree using that viper instance.
+  4. Resolve the version and assign it to root.Version.
+  5. Install PersistentPreRunE to bind the executing command's flags and environment
+     values, then return nil.
+  6. Apply extensions in declaration order, aborting on the first callback error.
+  7. Return the root, viper instance, and resolved version.
+  On every error path, return nil artifacts and an empty version to the caller of the
+  preparation helper.
+---
+design: ConfigurationProcedure
+type: algorithm
+content: |
+  When envPrefix is empty, derive it by replacing hyphens in appName with underscores
+  and uppercasing the result. Set that prefix, enable AutomaticEnv, and install an
+  environment-key replacer that changes hyphens to underscores.
+  When configName is empty, use "." followed by appName.
+  When configPaths has length zero, use [".", "$HOME"] in that order; otherwise use
+  the supplied paths in their existing order. Add each path to viper.
+  Read the config file. Ignore only viper.ConfigFileNotFoundError and return every
+  other read error.
+---
+design: FlagBindingProcedure
+type: algorithm
+content: |
+  When PersistentPreRunE runs, derive the executing command path from the command and
+  its parents, excluding the root.
+  Find the first FuncMeta whose command path is element-for-element equal. When none
+  matches, return without binding.
+  For every flag parameter, use the unchanged flag name as its config key and derive
+  its environment name with EnvironmentKeyDerivation, deriving an empty app prefix by
+  the same rule ConfigurationProcedure uses.
+  When the executing command has a matching flag, bind that pflag to the config key.
+  Bind the derived environment name to the same key. Discard both binding errors.
+---
+design: ExtensionApplication
+type: procedure
+content: |
+  Iterate extensions in declaration order.
+  Skip a nil callback without invoking it.
+  Supply the cobra root to a cobra callback or the per-app viper instance to a viper
+  callback.
+  On the first non-nil callback error, stop immediately and return that error without
+  invoking later extensions.
+  Return nil after every non-nil callback succeeds.
+---
+design: VersionResolution
+type: algorithm
+content: |
+  Select the first applicable result:
+  1. The explicit version when it is nonempty.
+  2. The build information main version when it is nonempty and not "(devel)".
+  3. The nonempty VCS revision, shortened to at most 7 bytes and otherwise used
+     unchanged when shorter.
+  4. "build-" followed by the current time formatted as YYYYMMDDhhmm.
+  When debug.ReadBuildInfo reports no build information, treat both build-information
+  inputs as empty. Use the first vcs.revision setting present.
+---
+design: CommandShape
+type: schema
+format: text
+content: |
+  Use: the final command-path segment followed by any positional usage markers.
+  Short: the registered command description.
+  RunE: the reflection-based invocation closure for a registered command; nil for an
+  automatically created intermediate placeholder.
+  Args: the validator selected by PositionalArgumentCounts when positional arguments
+  exist; otherwise nil so Cobra applies its default argument handling.
+  Flags: one registered flag for each supported flag-parameter type, using the metadata
+  name, shorthand, parsed default, and description.
+---
+design: ExitCodePolicy
+type: algorithm
+content: |
+  Return 0 for a nil error.
+  When the error implements ExitCoder, return its ErrorCode() value unchanged,
+  including zero and negative values.
+  Return 1 for every other error.

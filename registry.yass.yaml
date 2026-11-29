@@ -1,0 +1,87 @@
+# yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
+---
+description: >
+  The global function-metadata registry: generated init code calls Register, positional
+  invariants panic before storage, and runtime lookup resolves function values back to
+  their registered metadata.
+version: v1
+---
+spec: Register
+INPUT:
+- MUST: accept a FuncMeta pointer
+- MUST: validate positional metadata before storing it
+  CONFORMS: PositionalValidation
+SIDE-EFFECT:
+- MUST: store the supplied metadata pointer in the global registry under FullName
+- WHEN: FullName is already registered
+  MUST: replace the previous registry entry with the supplied pointer
+INVARIANT:
+- MUST: serialize registry writes and lookups with the registry mutex
+- MUST: complete positional validation before acquiring the registry mutex
+---
+spec: MetadataLookup
+INPUT:
+- MUST: accept one function value
+RETURN:
+- WHEN: the function's runtime-qualified name is registered
+  MUST: return its registered metadata pointer
+- MUST: assign the supplied function value to the returned metadata's Func field
+ERROR:
+- WHEN: the supplied value is not a function
+  MUST: 'panic with "venom: expected a function, got %T" using the supplied value''s type'
+- WHEN: the function's program counter cannot be resolved to a runtime function
+  MUST: 'panic with "venom: cannot resolve function name for %T" using the supplied value''s type'
+- WHEN: no metadata is registered under the function's runtime-qualified name
+  MUST: return the unregistered_metadata error with that name
+  USES: MetadataLookupFailures
+---
+spec: PositionalValidation
+INPUT:
+- MUST: accept the PositionalArgs metadata of one FuncMeta
+RETURN:
+- WHEN: no positional invariant is violated
+  MUST: accept the metadata without panicking
+ERROR:
+- WHEN: two positional arguments share one position
+  MUST: panic with the duplicate_position message
+  USES: RegistrationPanics
+- WHEN: more than one positional argument is variadic
+  MUST: panic with the multiple_variadic message
+  USES: RegistrationPanics
+- WHEN: a required positional argument follows an optional argument by position
+  MUST: panic with the required_after_optional message
+  USES: RegistrationPanics
+- WHEN: a variadic positional argument does not have the highest position
+  MUST: panic with the variadic_not_last message
+  USES: RegistrationPanics
+- WHEN: a variadic positional argument's type is not []string
+  MUST: panic with the variadic_not_slice message
+  USES: RegistrationPanics
+INVARIANT:
+- MUST: evaluate violation classes in RegistrationPanics order when more than one applies
+  USES: RegistrationPanics
+---
+design: RegistrationPanics
+type: catalog
+content:
+  duplicate_position:
+    order: 1
+    message: "venom: %s: positional args %q and %q share position %d"
+  multiple_variadic:
+    order: 2
+    message: "venom: %s: multiple variadic positional args: %v"
+  required_after_optional:
+    order: 3
+    message: "venom: %s: required positional arg %q (position %d) follows an optional arg"
+  variadic_not_last:
+    order: 4
+    message: "venom: %s: variadic arg %q (position %d) must be after all other positional args (e.g. %q at position %d)"
+  variadic_not_slice:
+    order: 5
+    message: "venom: %s: variadic positional arg %q must have type []string, got %q"
+---
+design: MetadataLookupFailures
+type: catalog
+content:
+  unregistered_metadata:
+    message: "venom: no metadata registered for %s; did you run go generate?"

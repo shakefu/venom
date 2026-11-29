@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/viper"
 )
 
-// TestBuildReturnsArtifacts verifies rule AppBuildSucceeds: when preparation
+// TestBuildReturnsArtifacts verifies runtime@App.Build: when preparation
 // completes without error, Build returns the constructed cobra root and viper
 // instance with nil error.
 func TestBuildReturnsArtifacts(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 )
 
 // extensionTarget identifies which underlying artifact an extension callback
-// receives. Mirrors the ExtensionTarget enum in venom.allium.
+// receives. Mirrors the target values in runtime@Extensions.
 type extensionTarget int
 
 const (
@@ -16,8 +16,7 @@ const (
 
 // extension holds a developer-supplied callback registered via WithCobra or
 // WithViper. position is a 0-based index into the App's extension list,
-// satisfying invariants ExtensionPositionsAreUnique and
-// ExtensionPositionsAreValid in venom.allium.
+// satisfying the position invariant in runtime@Extensions.
 type extension struct {
 	position int
 	target   extensionTarget
@@ -30,9 +29,8 @@ type extension struct {
 // mutate the root: add subcommands, override hooks, customise help, etc.
 //
 // Multiple WithCobra/WithViper extensions are invoked in declaration order.
-// Returning a non-nil error aborts preparation: during Execute the error is
-// printed to stderr and the process exits 1; during Build the error is
-// returned to the caller and no artifacts are produced.
+// Returning a non-nil error aborts preparation: Execute handles it with the
+// standard error exit policy; Build returns it with no artifacts.
 func WithCobra(fn func(*cobra.Command) error) Option {
 	return func(cfg *appConfig) {
 		cfg.extensions = append(cfg.extensions, extension{
@@ -59,10 +57,9 @@ func WithViper(fn func(*viper.Viper) error) Option {
 	}
 }
 
-// applyExtensions implements rule ApplyExtensions in venom.allium: invokes
-// each registered extension in declaration order, passing the matching
-// artifact. Returns the first non-nil error from a callback; subsequent
-// extensions are not invoked.
+// applyExtensions implements runtime@Extensions: invokes each registered
+// extension in declaration order, passing the matching artifact. Returns the
+// first non-nil error from a callback; subsequent extensions are not invoked.
 func applyExtensions(extensions []extension, root *cobra.Command, v *viper.Viper) error {
 	for _, ext := range extensions {
 		switch ext.target {
