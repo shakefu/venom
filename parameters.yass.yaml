@@ -1,0 +1,225 @@
+# yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
+---
+description: >
+  Observed parameter extraction and execution behavior: arbitrary metadata types are
+  extracted, supported flag types register with type-specific defaults, positional
+  slices become variadic, viper resolves flag values, and required inputs use the
+  runtime's zero-value and argument-count rules.
+version: v1
+---
+spec: ParameterExtraction
+INPUT:
+- MUST: accept a Go function parameter list and trailing comments
+- MUST: consume the annotations AnnotationCatalog catalogues
+  USES: AnnotationCatalog
+RETURN:
+- MUST: skip every parameter whose rendered type is context.Context wherever it appears
+- MUST: apply one field's trailing-comment annotations to every name declared by that field
+- WHEN: a non-context parameter carries no arg annotation
+  MUST: emit flag metadata for every declared name, including unsupported type strings
+  SEE: FlagParameter
+- WHEN: a non-context parameter carries an arg annotation
+  MUST: emit positional metadata for every declared name with consecutive zero-based positions
+  SEE: PositionalParameter
+INVARIANT:
+- MUST-NOT: enforce context-first placement, a return signature, or positional structural invariants during extraction
+---
+spec: FlagParameter
+INPUT:
+- MUST: accept a non-context parameter carrying no arg annotation and any rendered type
+- MUST: support the runtime behaviors ParameterTypes catalogues
+  USES: ParameterTypes
+RETURN:
+- MUST: represent the parameter with the shape FlagMetadata defines
+  USES: FlagMetadata
+- MUST: derive FlagName from the Go parameter name
+  CONFORMS: naming@ParameterNaming::RETURN
+SIDE-EFFECT:
+- WHEN: the parameter has a ParameterTypes type
+  MUST: register its flag with the type-specific default and any nonempty shorthand
+- WHEN: the parameter type is outside ParameterTypes
+  MUST-NOT: register a flag
+ERROR:
+- WHEN: two parameters on one command register the same flag name
+  MUST: panic through pflag rather than return an error
+- WHEN: two parameters on one command register the same nonempty shorthand
+  MUST: panic through pflag rather than return an error
+---
+spec: PositionalParameter
+INPUT:
+- MUST: accept a non-context parameter carrying an arg annotation and any rendered type
+RETURN:
+- MUST: represent the parameter with the shape PositionalMetadata defines
+  USES: PositionalMetadata
+- MUST: assign consecutive positions in source declaration order
+- MUST: derive Cardinality by PositionalCardinality
+  USES: PositionalCardinality
+INVARIANT:
+- MUST-NOT: reject invalid positional metadata until generated init code calls Register
+  SEE: registry@PositionalValidation
+---
+spec: ValueResolution
+INPUT:
+- MUST: accept bound viper state, command flags, and positional text
+- MUST: apply the conversions and zero values ParameterTypes catalogues
+  USES: ParameterTypes
+RETURN:
+- MUST: resolve each supported flag from viper by FlagValueResolution
+  USES: FlagValueResolution
+- MUST: resolve each positional argument by PositionalValueResolution
+  USES: PositionalValueResolution
+ERROR:
+- WHEN: a flag parameter's type is outside ParameterTypes
+  MUST: return an error formatted as "unsupported parameter type %q for flag %q" with its type and flag name
+INVARIANT:
+- MUST-NOT: resolve a positional argument from environment or config-file values
+---
+spec: RequiredValidation
+INPUT:
+- MUST: accept a cobra command, bound viper state, and positional text
+RETURN:
+- MUST: apply RequiredFlagPolicy before invoking the command function
+  USES: RequiredFlagPolicy
+ERROR:
+- WHEN: RequiredFlagPolicy rejects a required flag
+  MUST: return an error formatted as "required flag %q not set" with its flag name
+- WHEN: a required positional argument's position is not present in the supplied argument slice
+  MUST: return an error formatted as "required argument %q not provided" with its name
+INVARIANT:
+- MUST: treat required flags and required positional positions as the exhaustive required-input checks performed inside the invocation closure
+---
+design: ParameterTypes
+type: catalog
+content:
+  string:
+    flag_default: use the annotation text verbatim
+    text_conversion: return the supplied text unchanged
+    zero_value: empty string
+  int:
+    flag_default: parse with strconv.Atoi and use 0 when parsing fails
+    text_conversion: parse with strconv.Atoi and use 0 when parsing fails
+    zero_value: "0"
+  int64:
+    flag_default: parse base 10 with strconv.ParseInt and use 0 when parsing fails
+    text_conversion: parse base 10 with strconv.ParseInt and use 0 when parsing fails
+    zero_value: int64 zero
+  float64:
+    flag_default: parse with strconv.ParseFloat and use 0 when parsing fails
+    text_conversion: parse with strconv.ParseFloat and use 0 when parsing fails
+    zero_value: float64 zero
+  bool:
+    flag_default: use true only when the annotation text is exactly true and otherwise use false
+    text_conversion: parse with strconv.ParseBool and use false when parsing fails
+    zero_value: "false"
+  "[]string":
+    flag_default: ignore annotation text and use a nil slice
+    text_conversion: collect remaining positional strings without scalar conversion
+    zero_value: nil flag slice or an empty non-nil slice for an absent variadic argument
+  time.Duration:
+    flag_default: parse nonempty text with time.ParseDuration and use 0 when parsing fails
+    text_conversion: parse with time.ParseDuration and use 0 when parsing fails
+    zero_value: duration zero
+---
+design: AnnotationCatalog
+type: catalog
+content:
+  cmd:
+    applies_to: function documentation
+    effect: command description
+  short:
+    applies_to: parameter trailing comment
+    effect: shorthand text
+  default:
+    applies_to: parameter trailing comment
+    effect: default text
+  desc:
+    applies_to: parameter trailing comment
+    effect: description text
+  required:
+    applies_to: parameter trailing comment
+    effect: required marker with value true
+  arg:
+    applies_to: parameter trailing comment
+    effect: positional marker
+---
+design: FlagMetadata
+type: schema
+format: text
+content: |
+  Name: Go parameter name.
+  Type: rendered Go type string.
+  FlagName: derived kebab-case flag name.
+  Short: short annotation text, emitted only when nonempty.
+  Default: default annotation text, emitted only when nonempty.
+  Desc: desc annotation text, emitted only when nonempty.
+  Required: true when required is present and otherwise false.
+---
+design: PositionalMetadata
+type: schema
+format: text
+content: |
+  Name: Go parameter name.
+  Type: rendered Go type string.
+  Position: consecutive zero-based position among positional parameters.
+  Cardinality: required, optional, or variadic.
+  Default: default annotation text, emitted only when nonempty.
+  Desc: desc annotation text, emitted only when nonempty.
+---
+design: PositionalCardinality
+type: algorithm
+content: |
+  Select variadic when the rendered type begins with "[]", regardless of the element type.
+  Otherwise select required when the required annotation is present.
+  Otherwise select optional.
+  A non-[]string variadic is therefore generated successfully but rejected later by
+  Register's positional validation.
+---
+design: FlagValueResolution
+type: algorithm
+content: |
+  Use the unchanged flag name as the viper key and read the value with the viper getter
+  matching the parameter's Go type.
+  Without extension overrides, viper's effective precedence is an explicitly changed
+  command flag, the bound environment value, the config-file value, the registered
+  flag default produced from the annotation, and finally the type's zero value.
+  Extension calls such as Set, SetDefault, added config paths, or replacement hooks can
+  change the resulting viper state; use that resulting state rather than hiding it.
+---
+design: PositionalValueResolution
+type: algorithm
+content: |
+  For a variadic argument at a position present in the supplied slice, return every
+  remaining string from that position onward.
+  For a variadic argument beyond the supplied slice, return an empty non-nil []string.
+  For a non-variadic argument present at its position, convert that text with the
+  ParameterTypes conversion.
+  Otherwise, when Default is nonempty, convert Default with the same conversion.
+  Otherwise return the ParameterTypes zero value.
+  An empty default annotation is indistinguishable from an absent default.
+  Ignore every scalar conversion error and use the corresponding zero value.
+---
+design: RequiredFlagPolicy
+type: algorithm
+content: |
+  A required flag whose pflag Changed marker is true is satisfied, including when its
+  resolved value is the type's zero value.
+  Otherwise resolve the typed value through viper and reject it when it equals the Go
+  zero value for that type.
+  Nil is zero. Empty strings, numeric zero, false, zero duration, and nil slices are
+  zero. An allocated empty []string is not equal to a nil slice and is not zero.
+  A nonzero value supplied by environment, config, or an annotation default satisfies
+  the requirement.
+---
+design: PositionalArgumentCounts
+type: algorithm
+content: |
+  When no positional arguments are declared, install no Args validator, leaving Cobra's
+  default argument handling in place.
+  Count required arguments and all non-variadic arguments.
+  When a variadic argument is present, install cobra.MinimumNArgs with the required
+  count, allowing every additional argument.
+  Otherwise, when optional arguments are present, install cobra.RangeArgs from the
+  required count through the total non-variadic count.
+  Otherwise install cobra.ExactArgs with the required count.
+  Append " <name>" for required usage, " [name]" for optional usage, and
+  " [name...]" for variadic usage, in metadata order.

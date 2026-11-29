@@ -23,7 +23,7 @@ func Register(meta *FuncMeta) {
 }
 
 // validatePositionalArgs enforces the five positional-argument invariants
-// defined in the Allium spec. Panics if any invariant is violated.
+// in registry@PositionalValidation. Panics if any invariant is violated.
 func validatePositionalArgs(meta *FuncMeta) {
 	args := meta.PositionalArgs
 	if len(args) == 0 {

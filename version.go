@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// resolveEffectiveVersion implements rule ResolveAppVersion in venom.allium.
+// resolveEffectiveVersion implements runtime@Version in runtime.yass.yaml.
 // The version reported by --version is resolved in priority order:
 //
 //  1. explicit (set via WithVersion).

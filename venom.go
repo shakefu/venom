@@ -31,8 +31,8 @@ func WithEnvPrefix(prefix string) Option {
 
 // WithVersion sets the version string reported by --version. When unset,
 // the version is resolved from runtime/debug.ReadBuildInfo, then VCS
-// revision, then a build timestamp — see rule ResolveAppVersion in
-// venom.allium.
+// revision, then a build timestamp — see runtime@Version in
+// runtime.yass.yaml.
 func WithVersion(version string) Option {
 	return func(cfg *appConfig) {
 		cfg.version = version
@@ -83,13 +83,12 @@ func (a *App) Execute(fns ...interface{}) {
 	}
 }
 
-// errorExitCode maps an error to a process exit code, implementing rules
-// CommandSucceeds, CommandFailsWithCode, and CommandFailsDefault in
-// venom.allium:
+// errorExitCode maps an error to a process exit code, implementing
+// runtime@CommandCompletion in runtime.yass.yaml:
 //
-//   - nil error          → 0 (CommandSucceeds)
-//   - error has ErrorCode → that code (CommandFailsWithCode)
-//   - any other error    → 1 (CommandFailsDefault)
+//   - nil error          → 0
+//   - error has ErrorCode → that code
+//   - any other error    → 1
 func errorExitCode(err error) int {
 	if err == nil {
 		return 0

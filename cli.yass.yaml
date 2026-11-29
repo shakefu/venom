@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
+---
+description: >
+  The standalone venom code-generator command. Its root owns one generate subcommand,
+  which accepts an optional package directory, delegates to gen.Generate, and uses the
+  process's simple error-and-exit policy.
+version: v1
+---
+spec: VenomCli
+INPUT:
+- MUST: expose a root cobra command whose Use is venom and whose Short is "Venom CLI code generator"
+- WHEN: the generate subcommand is selected
+  MUST: dispatch to GenerateCommand
+  SEE: GenerateCommand
+RETURN:
+- MUST: return normally when the root command succeeds
+ERROR:
+- WHEN: root.Execute returns an error
+  MUST: print that error to standard error
+- WHEN: root.Execute returns an error
+  MUST: exit with code 1
+---
+spec: GenerateCommand
+INPUT:
+- MUST: expose a cobra command whose Use is "generate [dir]" and whose Short is "Generate venom registration code for a package"
+- MUST: accept at most one positional argument through cobra.MaximumNArgs(1)
+- WHEN: dir is omitted
+  MUST: use "." as the generation directory
+- WHEN: dir is supplied
+  MUST: use that argument unchanged as the generation directory
+RETURN:
+- MUST: return the result of gen.Generate on the selected directory
+  SEE: generation@Generate
+ERROR:
+- WHEN: more than one positional argument is supplied
+  MUST: return Cobra's MaximumNArgs validation error through root.Execute

@@ -23,17 +23,22 @@ reporting, troubleshooting).
 - `example/` — four runnable programs (`basic/`, `subcommands/`,
   `extensions/`, `build/`; README "Documentation" describes them), each with
   its `venom_gen.go` committed.
-- `venom.allium` — Allium 3 spec of the domain behavior (entities, rules,
-  invariants); the source of truth over code and README.
+- `root.yass.yaml`, `runtime.yass.yaml`, `naming.yass.yaml`,
+  `parameters.yass.yaml`, `generation.yass.yaml`, `registry.yass.yaml`,
+  `cli.yass.yaml` — Yass v1 behavioral specs aligned with the implementation;
+  `root.yass.yaml` is the entry point and the specs are the source of truth for
+  intended behavior.
 - `script/` — scripts-to-rule-them-all. `.github/workflows/` — CI and
   release.
 
 ## Required
 
-- Behavior changes start in `venom.allium`: change the rule, then the code
-  and tests, which cite rules by name (`// ... implements rule
-  ResolveAppVersion in venom.allium`; `TestBuildReturnsArtifacts verifies
-  rule AppBuildSucceeds`).
+- Behavior changes start in the relevant Yass spec: change the obligations,
+  then the code and tests, which cite Yass targets by name (`// ... implements
+  runtime@Version`; `TestBuildReturnsArtifacts verifies runtime@App.Build`).
+- Run `yass validate` and `yass lint` after changing any `.yass.yaml` file.
+- Keep `check-yaml --allow-multiple-documents` enabled; Yass files are
+  multi-document streams.
 - Hooks run under `prek` (`script/bootstrap` installs them). The config uses
   prek's `repo: builtin`, so the Python `pre-commit` CLI cannot run it.
   Never `--no-verify`; fix the failure and commit again.
