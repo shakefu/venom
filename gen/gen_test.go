@@ -173,3 +173,33 @@ func TestGenerate(t *testing.T) {
 		t.Errorf("generated output does not match expected.\n--- GOT ---\n%s\n--- EXPECTED ---\n%s", gotStr, expectedStr)
 	}
 }
+
+func TestGenerateRelativeDirKeepsSubpackagePath(t *testing.T) {
+	// A relative input directory below the module root must still yield the
+	// subpackage import path in FullName.
+	modDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modDir, "go.mod"), []byte("module example.com/mod\n"), 0644); err != nil {
+		t.Fatalf("writing go.mod: %v", err)
+	}
+	subDir := filepath.Join(modDir, "sub")
+	if err := os.Mkdir(subDir, 0755); err != nil {
+		t.Fatalf("creating subpackage: %v", err)
+	}
+	src := "package sub\n\nfunc serve() {}\n\nfunc Run() { app.Execute(serve) }\n"
+	if err := os.WriteFile(filepath.Join(subDir, "sub.go"), []byte(src), 0644); err != nil {
+		t.Fatalf("writing sub.go: %v", err)
+	}
+
+	t.Chdir(subDir)
+	if err := Generate("."); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	got, err := os.ReadFile("venom_gen.go")
+	if err != nil {
+		t.Fatalf("reading generated file: %v", err)
+	}
+	if want := `"example.com/mod/sub.serve"`; !strings.Contains(string(got), want) {
+		t.Errorf("generated file missing FullName %s:\n%s", want, got)
+	}
+}
