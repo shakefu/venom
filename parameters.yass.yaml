@@ -91,7 +91,7 @@ ERROR:
 - WHEN: a required positional argument's position is not present in the supplied argument slice
   MUST: return an error formatted as "required argument %q not provided" with its name
 - WHEN: the Args validator PositionalArgumentCounts installs is still in place
-  MUST: let cobra reject the missing argument first, so the closure's error surfaces only when an extension replaces Args
+  MUST: let cobra reject the missing argument first, so the closure's error surfaces only when an extension replaces Args or RunE is called directly
 INVARIANT:
 - MUST: treat required flags and required positional positions as the exhaustive required-input checks performed inside the invocation closure
 ---
@@ -195,7 +195,8 @@ content: |
   error instead of substituting zero, and splits and accumulates []string values on
   commas. Environment and config values are converted by the viper getter, not by the
   ParameterTypes text conversions: base-prefixed and decimal-truncated integers are
-  accepted, unparseable or out-of-range values become zero, unit-less durations are
+  accepted, unparseable or out-of-range text becomes zero (a numeric config value is cast
+  without a range check and can wrap), unit-less durations are
   nanoseconds, and []string text is split on whitespace.
   Extension calls such as Set, SetDefault, added config paths, or replacement hooks can
   change the resulting viper state; use that resulting state rather than hiding it.
@@ -229,7 +230,8 @@ content: |
   A nonzero value supplied by environment, config, or an annotation default satisfies
   the requirement.
   Because viper returns an empty non-nil slice for an unset []string flag, a required
-  []string flag is never rejected, even when no source supplies it.
+  []string flag that no source supplies is not rejected. A config value that converts
+  to a nil slice is still rejected.
 ---
 design: PositionalArgumentCounts
 type: algorithm
