@@ -123,9 +123,15 @@ content: |
   Resolve the input directory to an absolute path before computing that relative
   directory, so a relative input such as "." yields the same FullName as its absolute
   form.
-  The module path is the raw text after "module" on the first go.mod line beginning
-  with "module ", trimmed of whitespace; quotes and trailing comments are not removed.
-  A go.mod without such a line is skipped and the search continues upward.
+  The module path is read from the first module directive in go.mod, parsed as go.mod
+  syntax: the keyword module at the start of a line, ignoring leading whitespace,
+  followed by the path on the same line or, in block form, by "(" and the path on the
+  first following line that is neither blank nor a comment. The path is one token: a
+  double-quoted or backquoted Go string, which is unquoted, or otherwise the text up to
+  the first whitespace or "//". A trailing "//" comment is never part of the path.
+  A go.mod with no module directive, or whose directive yields no path (empty, an
+  empty block, or a malformed quoted string), is skipped and the search continues
+  upward.
   FullName is not guaranteed to equal the runtime function name registry lookup uses:
   it differs when the last import-path element contains a dot (the runtime writes
   %2e) and for a main package compiled as a test binary (the runtime uses the import

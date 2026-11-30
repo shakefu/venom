@@ -236,3 +236,66 @@ func TestGenerateRelativeDirKeepsSubpackagePath(t *testing.T) {
 		t.Errorf("generated file missing FullName %s:\n%s", want, got)
 	}
 }
+
+// TestParseModulePath verifies generation@QualifiedNameDerivation: the module
+// directive is parsed as go.mod syntax rather than taken as raw line text.
+func TestParseModulePath(t *testing.T) {
+	tests := []struct {
+		name  string
+		gomod string
+		want  string
+	}{
+		{"bare", "module example.com/q\n\ngo 1.26\n", "example.com/q"},
+		{"trailing comment", "module example.com/q // the module\n", "example.com/q"},
+		{"comment without space", "module example.com/q//x\n", "example.com/q"},
+		{"quoted with comment", "module \"example.com/q\" // comment\n", "example.com/q"},
+		{"backquoted", "module `example.com/q`\n", "example.com/q"},
+		{"tab separated", "module\texample.com/q\n", "example.com/q"},
+		{"quote without space", "module\"example.com/q\"\n", "example.com/q"},
+		{"leading comments and CRLF", "// header\r\n\r\nmodule example.com/q\r\n", "example.com/q"},
+		{"comment mentioning module", "// module moved\nmodule example.com/q\n", "example.com/q"},
+		{"block form", "module (\n\t// comment\n\n\texample.com/q // trailing\n)\n", "example.com/q"},
+		{"quoted block form", "module ( // open\n\t\"example.com/q\"\n)\n", "example.com/q"},
+		{"empty block", "module (\n)\n", ""},
+		{"no directive", "go 1.26\n\nrequire example.com/module v1.0.0\n", ""},
+		{"similar keyword", "modules example.com/q\n", ""},
+		{"empty directive", "module // nothing\n", ""},
+		{"unterminated quote", "module \"example.com/q\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseModulePath([]byte(tt.gomod)); got != tt.want {
+				t.Errorf("parseModulePath(%q) = %q, want %q", tt.gomod, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestGenerateQuotedModuleDirective verifies
+// generation@QualifiedNameDerivation end to end: quotes and a trailing comment
+// on the module directive do not leak into FullName.
+func TestGenerateQuotedModuleDirective(t *testing.T) {
+	modDir := t.TempDir()
+	gomod := "module \"example.com/q\" // comment\n\ngo 1.26\n"
+	if err := os.WriteFile(filepath.Join(modDir, "go.mod"), []byte(gomod), 0644); err != nil {
+		t.Fatalf("writing go.mod: %v", err)
+	}
+	subDir := filepath.Join(modDir, "sub")
+	if err := os.Mkdir(subDir, 0755); err != nil {
+		t.Fatalf("creating subpackage: %v", err)
+	}
+	src := "package sub\n\nimport \"github.com/shakefu/venom\"\n\nfunc serve() {}\n\nfunc Run() { venom.Execute(serve) }\n"
+	if err := os.WriteFile(filepath.Join(subDir, "sub.go"), []byte(src), 0644); err != nil {
+		t.Fatalf("writing sub.go: %v", err)
+	}
+	if err := Generate(subDir); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(subDir, "venom_gen.go"))
+	if err != nil {
+		t.Fatalf("reading generated file: %v", err)
+	}
+	if names, want := registeredNames(string(got)), []string{"example.com/q/sub.serve"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("registered %v, want %v", names, want)
+	}
+}
