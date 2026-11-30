@@ -400,3 +400,74 @@ func TestRequiredFlagValidation(t *testing.T) {
 		}
 	})
 }
+
+// TestRequiredSliceFlagValidation verifies parameters@RequiredFlagPolicy for
+// []string: viper returns an empty non-nil slice for an unset flag, which
+// must still be rejected, while a value from any source satisfies it.
+func TestRequiredSliceFlagValidation(t *testing.T) {
+	setup := func(t *testing.T) (*appConfig, *viper.Viper, *cobra.Command, *FuncMeta, *[]string) {
+		t.Helper()
+		cfg := &appConfig{appName: "sliceapp"}
+		v := viper.New()
+		if err := setupViper(cfg, v); err != nil {
+			t.Fatalf("setupViper: %v", err)
+		}
+		var got []string
+		meta := &FuncMeta{
+			FullName:    "main.tag",
+			CommandPath: []string{"tag"},
+			Params: []ParamMeta{
+				{Name: "tags", Type: "[]string", FlagName: "tags", Required: true},
+			},
+			Func: func(ctx context.Context, tags []string) error {
+				got = tags
+				return nil
+			},
+		}
+		cmd := buildCommand(meta, v)
+		root := &cobra.Command{Use: "sliceapp"}
+		root.AddCommand(cmd)
+		return cfg, v, cmd, meta, &got
+	}
+
+	t.Run("unset_returns_error", func(t *testing.T) {
+		cfg, v, cmd, meta, _ := setup(t)
+		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta})
+
+		err := cmd.RunE(cmd, []string{})
+		if err == nil {
+			t.Fatal("expected error for unset required []string flag, got nil")
+		}
+		if want := `required flag "tags" not set`; err.Error() != want {
+			t.Errorf("expected error %q, got %q", want, err.Error())
+		}
+	})
+
+	t.Run("satisfied_by_flag", func(t *testing.T) {
+		cfg, v, cmd, meta, got := setup(t)
+		if err := cmd.Flags().Set("tags", "a,b"); err != nil {
+			t.Fatalf("set flag: %v", err)
+		}
+		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta})
+
+		if err := cmd.RunE(cmd, []string{}); err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+		if len(*got) != 2 {
+			t.Errorf("tags = %v, want [a b]", *got)
+		}
+	})
+
+	t.Run("satisfied_by_env", func(t *testing.T) {
+		cfg, v, cmd, meta, got := setup(t)
+		t.Setenv("SLICEAPP_TAGS", "a b")
+		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta})
+
+		if err := cmd.RunE(cmd, []string{}); err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+		if len(*got) != 2 {
+			t.Errorf("tags = %v, want [a b]", *got)
+		}
+	})
+}

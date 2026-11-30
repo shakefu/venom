@@ -121,7 +121,7 @@ content:
   "[]string":
     flag_default: ignore annotation text and register a nil pflag default, which viper resolves to an empty non-nil slice
     text_conversion: collect remaining positional strings without scalar conversion
-    zero_value: an empty non-nil slice, both for an unset flag as viper returns it and for an absent variadic argument
+    zero_value: an empty non-nil slice, both for an unset flag as viper returns it and for an absent variadic argument; RequiredFlagPolicy treats every zero-length slice, nil or allocated, as zero
   time.Duration:
     flag_default: parse nonempty text with time.ParseDuration and use 0 when parsing fails
     text_conversion: parse with time.ParseDuration and use 0 when parsing fails
@@ -223,15 +223,13 @@ type: algorithm
 content: |
   A required flag whose pflag Changed marker is true is satisfied, including when its
   resolved value is the type's zero value.
-  Otherwise resolve the typed value through viper and reject it when it equals the Go
-  zero value for that type.
-  Nil is zero. Empty strings, numeric zero, false, zero duration, and nil slices are
-  zero. An allocated empty []string is not equal to a nil slice and is not zero.
+  Otherwise resolve the typed value through viper and reject it when it is zero.
+  Nil is zero. Empty strings, numeric zero, false, and zero duration are zero. A slice
+  is zero when its length is zero, whether it is nil or allocated.
   A nonzero value supplied by environment, config, or an annotation default satisfies
   the requirement.
-  Because viper returns an empty non-nil slice for an unset []string flag, a required
-  []string flag that no source supplies is not rejected. A config value that converts
-  to a nil slice is still rejected.
+  Viper returns an empty non-nil slice for an unset []string flag, so a required
+  []string flag that no source supplies is rejected like any other unset required flag.
 ---
 design: PositionalArgumentCounts
 type: algorithm
