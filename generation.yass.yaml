@@ -80,8 +80,9 @@ content: |
   selectors, function literals, and every other argument expression.
   Preserve repeated identifiers and discovery order within the AST traversal.
   Because the receiver is not type-checked, identifier arguments of unrelated calls such
-  as fang.Execute(ctx, root) or tmpl.Execute(w, data) are collected too and then fail
-  FunctionRegistration's not-found error. A call whose receiver is not an identifier,
+  as fang.Execute(ctx, root) or tmpl.Execute(w, data) are collected too. Each then fails
+  FunctionRegistration's not-found error, or is registered as a command when it happens
+  to name a function or method declared in the package. A call whose receiver is not an identifier,
   such as venom.New(...).Execute(fn), is not discovered.
   Skip a package with no collected identifiers. Package and source-file map iteration
   order is not a stable output contract.
