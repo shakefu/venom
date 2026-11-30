@@ -96,16 +96,16 @@ content:
     text_conversion: return the supplied text unchanged
     zero_value: empty string
   int:
-    flag_default: parse with strconv.Atoi and use 0 when parsing fails
-    text_conversion: parse with strconv.Atoi and use 0 when parsing fails
+    flag_default: parse with strconv.Atoi, discard the error, and use the returned value (0 for invalid syntax, the nearest int limit when out of range)
+    text_conversion: parse with strconv.Atoi, discard the error, and use the returned value (0 for invalid syntax, the nearest int limit when out of range)
     zero_value: "0"
   int64:
-    flag_default: parse base 10 with strconv.ParseInt and use 0 when parsing fails
-    text_conversion: parse base 10 with strconv.ParseInt and use 0 when parsing fails
+    flag_default: parse base 10 with strconv.ParseInt at 64 bits, discard the error, and use the returned value (0 for invalid syntax, the nearest int64 limit when out of range)
+    text_conversion: parse base 10 with strconv.ParseInt at 64 bits, discard the error, and use the returned value (0 for invalid syntax, the nearest int64 limit when out of range)
     zero_value: int64 zero
   float64:
-    flag_default: parse with strconv.ParseFloat and use 0 when parsing fails
-    text_conversion: parse with strconv.ParseFloat and use 0 when parsing fails
+    flag_default: parse with strconv.ParseFloat at 64 bits, discard the error, and use the returned value (0 for invalid syntax, signed infinity when out of range)
+    text_conversion: parse with strconv.ParseFloat at 64 bits, discard the error, and use the returned value (0 for invalid syntax, signed infinity when out of range)
     zero_value: float64 zero
   bool:
     flag_default: use true only when the annotation text is exactly true and otherwise use false
@@ -196,7 +196,8 @@ content: |
   Otherwise, when Default is nonempty, convert Default with the same conversion.
   Otherwise return the ParameterTypes zero value.
   An empty default annotation is indistinguishable from an absent default.
-  Ignore every scalar conversion error and use the corresponding zero value.
+  Ignore every scalar conversion error and use the value ParameterTypes catalogues
+  for that conversion.
 ---
 design: RequiredFlagPolicy
 type: algorithm
