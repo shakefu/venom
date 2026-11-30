@@ -14,6 +14,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -78,7 +79,7 @@ func Generate(dir string) error {
 			files = append(files, f)
 		}
 
-		funcNames := findExecuteCalls(files)
+		funcNames := newDiscovery(files).findExecuteCalls(files)
 		if len(funcNames) == 0 {
 			continue
 		}
@@ -205,11 +206,87 @@ func parseAnnotations(comment string) map[string]string {
 	return result
 }
 
-// findExecuteCalls walks the AST to find venom.Execute(...), <recv>.Execute(...)
-// or <recv>.Build(...) calls and returns the function name arguments. Both
-// Execute and Build register the same set of command functions; the gen tool
-// treats them identically.
-func findExecuteCalls(files []*ast.File) []string {
+// venomImportPath is the import path whose Execute and Build calls are
+// discovered.
+const venomImportPath = "github.com/shakefu/venom"
+
+// pkgDecl is a package-level declaration together with the file declaring it,
+// whose imports decide what its type expressions mean.
+type pkgDecl[T ast.Node] struct {
+	file *ast.File
+	node T
+}
+
+// discovery implements generation@SourceDiscovery. It recognizes venom calls
+// syntactically, using the parser's file-local identifier resolution plus a
+// package-level index for declarations made in other files; no type checker
+// is involved.
+type discovery struct {
+	// venomName is the identifier each file binds to the venom package.
+	venomName map[*ast.File]string
+	// vars and funcs index package-level variable and function declarations.
+	vars  map[string]pkgDecl[*ast.ValueSpec]
+	funcs map[string]pkgDecl[*ast.FuncDecl]
+}
+
+// newDiscovery indexes the package's files.
+func newDiscovery(files []*ast.File) *discovery {
+	d := &discovery{
+		venomName: make(map[*ast.File]string),
+		vars:      make(map[string]pkgDecl[*ast.ValueSpec]),
+		funcs:     make(map[string]pkgDecl[*ast.FuncDecl]),
+	}
+
+	for _, file := range files {
+		for _, imp := range file.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil || path != venomImportPath {
+				continue
+			}
+			name := "venom"
+			if imp.Name != nil {
+				name = imp.Name.Name
+			}
+			// Blank and dot imports bind no package identifier.
+			if name != "_" && name != "." {
+				d.venomName[file] = name
+			}
+		}
+
+		for _, decl := range file.Decls {
+			switch decl := decl.(type) {
+			case *ast.FuncDecl:
+				if decl.Recv == nil {
+					if _, dup := d.funcs[decl.Name.Name]; !dup {
+						d.funcs[decl.Name.Name] = pkgDecl[*ast.FuncDecl]{file, decl}
+					}
+				}
+			case *ast.GenDecl:
+				if decl.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range decl.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for _, name := range vs.Names {
+						if _, dup := d.vars[name.Name]; !dup {
+							d.vars[name.Name] = pkgDecl[*ast.ValueSpec]{file, vs}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return d
+}
+
+// findExecuteCalls walks the files in order and returns the identifier
+// arguments of every venom Execute or Build call. Both register the same set
+// of command functions; the gen tool treats them identically.
+func (d *discovery) findExecuteCalls(files []*ast.File) []string {
 	var funcNames []string
 
 	for _, file := range files {
@@ -219,7 +296,7 @@ func findExecuteCalls(files []*ast.File) []string {
 				return true
 			}
 
-			if !isExecuteCall(call) {
+			if !d.isExecuteCall(file, call) {
 				return true
 			}
 
@@ -237,26 +314,126 @@ func findExecuteCalls(files []*ast.File) []string {
 	return funcNames
 }
 
-// isExecuteCall checks whether a call expression is a venom.Execute(),
-// <receiver>.Execute(), or <receiver>.Build() call.
-func isExecuteCall(call *ast.CallExpr) bool {
-	switch fn := call.Fun.(type) {
-	case *ast.SelectorExpr:
-		if fn.Sel.Name != "Execute" && fn.Sel.Name != "Build" {
-			return false
-		}
-		// venom.Execute(...), app.Execute(...), or app.Build(...)
-		if ident, ok := fn.X.(*ast.Ident); ok {
-			if ident.Name == "venom" {
-				return true
-			}
-			// app.Execute(...), app.Build(...), or any receiver
-			return true
-		}
-		return false
-	default:
+// isExecuteCall reports whether call, which appears in file, is an Execute or
+// Build call on the venom package or on a venom App expression.
+func (d *discovery) isExecuteCall(file *ast.File, call *ast.CallExpr) bool {
+	fn, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || (fn.Sel.Name != "Execute" && fn.Sel.Name != "Build") {
 		return false
 	}
+	return d.isVenomPkg(file, fn.X) || d.isAppExpr(file, fn.X, nil)
+}
+
+// isVenomPkg reports whether expr, which appears in file, is the identifier
+// that file's import declaration binds to the venom package. An identifier the
+// parser resolved to a declaration in the file is something else that shadows
+// or merely shares the name.
+func (d *discovery) isVenomPkg(file *ast.File, expr ast.Expr) bool {
+	ident, ok := expr.(*ast.Ident)
+	if !ok || ident.Obj != nil {
+		return false
+	}
+	name, ok := d.venomName[file]
+	return ok && ident.Name == name
+}
+
+// isAppType reports whether expr, a type expression in file, is venom's App
+// or a pointer to it.
+func (d *discovery) isAppType(file *ast.File, expr ast.Expr) bool {
+	expr = ast.Unparen(expr)
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = ast.Unparen(star.X)
+	}
+	sel, ok := expr.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "App" && d.isVenomPkg(file, sel.X)
+}
+
+// isAppExpr reports whether expr, which appears in file, is a venom App
+// expression as generation@SourceDiscovery defines it. seen guards against
+// revisiting an identifier while following initializers.
+func (d *discovery) isAppExpr(file *ast.File, expr ast.Expr, seen map[*ast.ValueSpec]bool) bool {
+	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	if !ok {
+		return false
+	}
+
+	if ident.Obj == nil {
+		// Not declared in this file: a package-level variable of another file.
+		decl, ok := d.vars[ident.Name]
+		return ok && d.isAppValueSpec(decl.file, decl.node, ident.Name, seen)
+	}
+
+	switch decl := ident.Obj.Decl.(type) {
+	case *ast.Field:
+		// Parameter, receiver, or named result.
+		return d.isAppType(file, decl.Type)
+	case *ast.ValueSpec:
+		return d.isAppValueSpec(file, decl, ident.Name, seen)
+	case *ast.AssignStmt:
+		// Short variable declaration.
+		if len(decl.Lhs) != len(decl.Rhs) {
+			return false
+		}
+		for i, lhs := range decl.Lhs {
+			if l, ok := lhs.(*ast.Ident); ok && l.Obj == ident.Obj {
+				return d.isAppInit(file, decl.Rhs[i], seen)
+			}
+		}
+	}
+	return false
+}
+
+// isAppValueSpec reports whether the variable name declared by spec, a var
+// declaration in file, is an App: by its declared type when it has one,
+// otherwise by its initializer.
+func (d *discovery) isAppValueSpec(file *ast.File, spec *ast.ValueSpec, name string, seen map[*ast.ValueSpec]bool) bool {
+	if spec.Type != nil {
+		return d.isAppType(file, spec.Type)
+	}
+	if len(spec.Names) != len(spec.Values) || seen[spec] {
+		return false
+	}
+	if seen == nil {
+		seen = make(map[*ast.ValueSpec]bool)
+	}
+	seen[spec] = true
+	for i, n := range spec.Names {
+		if n.Name == name {
+			return d.isAppInit(file, spec.Values[i], seen)
+		}
+	}
+	return false
+}
+
+// isAppInit reports whether expr, the initializer of a variable declared in
+// file, yields an App: an App expression, a venom New call, or a call of a
+// package-level function declared to return exactly one App.
+func (d *discovery) isAppInit(file *ast.File, expr ast.Expr, seen map[*ast.ValueSpec]bool) bool {
+	expr = ast.Unparen(expr)
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return d.isAppExpr(file, expr, seen)
+	}
+
+	switch fn := ast.Unparen(call.Fun).(type) {
+	case *ast.SelectorExpr:
+		return fn.Sel.Name == "New" && d.isVenomPkg(file, fn.X)
+	case *ast.Ident:
+		declFile, decl := file, (*ast.FuncDecl)(nil)
+		if fn.Obj == nil {
+			if p, ok := d.funcs[fn.Name]; ok {
+				declFile, decl = p.file, p.node
+			}
+		} else if fd, ok := fn.Obj.Decl.(*ast.FuncDecl); ok {
+			decl = fd
+		}
+		if decl == nil || decl.Recv != nil || decl.Type.Results == nil {
+			return false
+		}
+		results := decl.Type.Results.List
+		return len(results) == 1 && len(results[0].Names) <= 1 && d.isAppType(declFile, results[0].Type)
+	}
+	return false
 }
 
 // extractFuncMeta finds a function declaration by name and extracts its metadata.
