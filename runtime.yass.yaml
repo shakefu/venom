@@ -116,12 +116,16 @@ RETURN:
 - MUST: reuse an existing intermediate command whose name matches the next path segment
 - WHEN: an executable command is attached before its descendants
   MUST: attach those descendants beneath it, leaving it executable
-- MUST: attach every final command as a new child without deduplicating equal final paths or merging into an existing placeholder
 - WHEN: a final command's path equals an already-created placeholder
-  MUST: add it as a second sibling of the same name, which cobra resolves to the earlier placeholder so the function is unreachable
+  MUST: replace that placeholder with the final command, moving the placeholder's children beneath it, so the command is executable and keeps its descendants
+- WHEN: a final command's path equals no existing command, or equals an already-attached executable command
+  MUST: attach it as a new child without deduplicating equal final paths
 ERROR:
 - WHEN: registered metadata has an empty command path
   MUST: panic while selecting the final path segment
+INVARIANT:
+- MUST: build the same reachable commands whichever of a parent and its descendants is registered first
+- MUST-NOT: leave a placeholder and an executable command as siblings of the same name
 ---
 spec: CommandInvocation
 INPUT:
