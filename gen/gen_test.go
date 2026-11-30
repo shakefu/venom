@@ -1,12 +1,44 @@
 package gen
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
+
+// generateSources writes the named sources into a fresh directory, runs
+// Generate on it, and returns the generated file ("" when none was written).
+func generateSources(t *testing.T, sources map[string]string) (string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, src := range sources {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0644); err != nil {
+			t.Fatalf("writing %s: %v", name, err)
+		}
+	}
+	genErr := Generate(dir)
+	out, err := os.ReadFile(filepath.Join(dir, "venom_gen.go"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("reading generated file: %v", err)
+	}
+	return string(out), genErr
+}
+
+var fullNameRE = regexp.MustCompile(`FullName:\s+"([^"]+)"`)
+
+// registeredNames returns the FullName of every registration, in file order.
+func registeredNames(generated string) []string {
+	var names []string
+	for _, m := range fullNameRE.FindAllStringSubmatch(generated, -1) {
+		names = append(names, m[1])
+	}
+	return names
+}
 
 func TestParseAnnotations(t *testing.T) {
 	tests := []struct {
@@ -186,7 +218,7 @@ func TestGenerateRelativeDirKeepsSubpackagePath(t *testing.T) {
 	if err := os.Mkdir(subDir, 0755); err != nil {
 		t.Fatalf("creating subpackage: %v", err)
 	}
-	src := "package sub\n\nfunc serve() {}\n\nfunc Run() { app.Execute(serve) }\n"
+	src := "package sub\n\nimport \"github.com/shakefu/venom\"\n\nfunc serve() {}\n\nfunc Run() { venom.Execute(serve) }\n"
 	if err := os.WriteFile(filepath.Join(subDir, "sub.go"), []byte(src), 0644); err != nil {
 		t.Fatalf("writing sub.go: %v", err)
 	}
