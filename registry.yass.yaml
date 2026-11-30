@@ -54,7 +54,7 @@ ERROR:
 - WHEN: a required positional argument follows an optional argument by position
   MUST: panic with the required_after_optional message
   USES: RegistrationPanics
-- WHEN: a variadic positional argument's position is below that of a non-variadic argument whose position is greater than zero
+- WHEN: a variadic positional argument's position is below that of any non-variadic argument
   MUST: panic with the variadic_not_last message
   USES: RegistrationPanics
 - WHEN: a variadic positional argument's type is not []string
