@@ -352,7 +352,11 @@ func (d *discovery) isAppType(file *ast.File, expr ast.Expr) bool {
 // expression as generation@SourceDiscovery defines it. seen guards against
 // revisiting an identifier while following initializers.
 func (d *discovery) isAppExpr(file *ast.File, expr ast.Expr, seen map[*ast.ValueSpec]bool) bool {
-	ident, ok := ast.Unparen(expr).(*ast.Ident)
+	expr = ast.Unparen(expr)
+	if call, ok := expr.(*ast.CallExpr); ok {
+		return d.isAppCall(file, call)
+	}
+	ident, ok := expr.(*ast.Ident)
 	if !ok {
 		return false
 	}
@@ -376,7 +380,7 @@ func (d *discovery) isAppExpr(file *ast.File, expr ast.Expr, seen map[*ast.Value
 		}
 		for i, lhs := range decl.Lhs {
 			if l, ok := lhs.(*ast.Ident); ok && l.Obj == ident.Obj {
-				return d.isAppInit(file, decl.Rhs[i], seen)
+				return d.isAppExpr(file, decl.Rhs[i], seen)
 			}
 		}
 	}
@@ -399,22 +403,16 @@ func (d *discovery) isAppValueSpec(file *ast.File, spec *ast.ValueSpec, name str
 	seen[spec] = true
 	for i, n := range spec.Names {
 		if n.Name == name {
-			return d.isAppInit(file, spec.Values[i], seen)
+			return d.isAppExpr(file, spec.Values[i], seen)
 		}
 	}
 	return false
 }
 
-// isAppInit reports whether expr, the initializer of a variable declared in
-// file, yields an App: an App expression, a venom New call, or a call of a
-// package-level function declared to return exactly one App.
-func (d *discovery) isAppInit(file *ast.File, expr ast.Expr, seen map[*ast.ValueSpec]bool) bool {
-	expr = ast.Unparen(expr)
-	call, ok := expr.(*ast.CallExpr)
-	if !ok {
-		return d.isAppExpr(file, expr, seen)
-	}
-
+// isAppCall reports whether call, which appears in file, yields an App: a
+// venom New call, or a call of a package-level function declared to return
+// exactly one App.
+func (d *discovery) isAppCall(file *ast.File, call *ast.CallExpr) bool {
 	switch fn := ast.Unparen(call.Fun).(type) {
 	case *ast.SelectorExpr:
 		return fn.Sel.Name == "New" && d.isVenomPkg(file, fn.X)

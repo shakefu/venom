@@ -222,3 +222,95 @@ func main() {
 		t.Errorf("registered %v, want %v\n%s", names, want, got)
 	}
 }
+
+// TestGenerateDiscoversChainedReceivers verifies generation@SourceDiscovery:
+// the README "Version reporting" recipe, which calls Execute directly on
+// venom.New(...), is discovered, as is any other receiver that is an App
+// expression rather than an identifier.
+func TestGenerateDiscoversChainedReceivers(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{
+			name: "README version reporting recipe",
+			src: `package main
+
+import (
+	"context"
+
+	"github.com/shakefu/venom"
+)
+
+var version = "dev"
+` + commandFuncs + `
+func main() {
+	venom.New(venom.WithVersion(version)).Execute(serve, initProject)
+}
+`,
+			want: []string{"main.serve", "main.initProject"},
+		},
+		{
+			name: "parenthesized New and Build",
+			src: `package main
+
+import (
+	"context"
+
+	"github.com/shakefu/venom"
+)
+` + commandFuncs + `
+func main() {
+	(venom.New()).Build(serve)
+}
+`,
+			want: []string{"main.serve"},
+		},
+		{
+			name: "helper call receiver",
+			src: `package main
+
+import (
+	"context"
+
+	"github.com/shakefu/venom"
+)
+` + commandFuncs + `
+func newApp() *venom.App { return venom.New() }
+
+func main() {
+	newApp().Execute(initProject)
+}
+`,
+			want: []string{"main.initProject"},
+		},
+		{
+			name: "New on another package is not venom",
+			src: `package main
+
+import (
+	"context"
+	"text/template"
+)
+` + commandFuncs + `
+func main() {
+	template.New("t").Execute(serve, initProject)
+}
+`,
+			want: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := generateSources(t, map[string]string{"main.go": tt.src})
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			if names := registeredNames(got); !reflect.DeepEqual(names, tt.want) {
+				t.Errorf("registered %v, want %v\n%s", names, tt.want, got)
+			}
+		})
+	}
+}
