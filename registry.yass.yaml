@@ -13,7 +13,8 @@ INPUT:
   CONFORMS: PositionalValidation
 ERROR:
 - WHEN: the supplied pointer is nil
-  MUST: panic with a nil-pointer dereference before acquiring the registry mutex
+  MUST: panic with the nil_metadata message before validating positional metadata or acquiring the registry mutex
+  USES: RegistrationPanics
 SIDE-EFFECT:
 - MUST: store the supplied metadata pointer in the global registry under FullName
 - WHEN: FullName is already registered
@@ -67,6 +68,9 @@ INVARIANT:
 design: RegistrationPanics
 type: catalog
 content:
+  nil_metadata:
+    order: 0
+    message: "venom: Register called with a nil *FuncMeta"
   duplicate_position:
     order: 1
     message: "venom: %s: positional args %q and %q share position %d"

@@ -15,7 +15,13 @@ var (
 
 // Register stores function metadata in the global registry, keyed by FullName.
 // Called by generated init() code.
+//
+// Panics with the nil_metadata message from registry@RegistrationPanics when
+// meta is nil, implementing registry@Register::ERROR.
 func Register(meta *FuncMeta) {
+	if meta == nil {
+		panic("venom: Register called with a nil *FuncMeta")
+	}
 	validatePositionalArgs(meta)
 	mu.Lock()
 	defer mu.Unlock()
