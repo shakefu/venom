@@ -4,7 +4,7 @@ description: >
   The standalone venom code-generator command. Its root registers one generate subcommand
   (cobra adds its default help and completion commands),
   which accepts an optional package directory, delegates to gen.Generate, and uses the
-  process's simple error-and-exit policy.
+  process's simple error-and-exit policy: the error is printed once and the process exits 1.
 version: v1
 ---
 spec: VenomCli
@@ -17,7 +17,9 @@ RETURN:
 - MUST: return normally when the root command succeeds
 ERROR:
 - WHEN: root.Execute returns an error
-  MUST: 'print that error on its own line to standard error, after cobra has already printed "Error: " with the error and, for flag, argument, and RunE errors, the command usage'
+  MUST: print that error exactly once, on its own line, to standard error
+- WHEN: root.Execute returns an error
+  MUST-NOT: 'print cobra''s "Error: " line or the command usage'
 - WHEN: root.Execute returns an error
   MUST: exit with code 1
 ---
