@@ -303,7 +303,9 @@ design: ExitCodePolicy
 type: algorithm
 content: |
   Return 0 for a nil error.
-  When the error value itself implements ExitCoder, return its ErrorCode() value
-  unchanged, including zero and negative values. Do not unwrap: an ExitCoder wrapped
-  inside another error is not detected.
+  Otherwise search the error's chain as errors.As does: the error itself first, then
+  each error it wraps, depth-first through Unwrap. When that search finds an error
+  implementing ExitCoder, return the first one's ErrorCode() value unchanged, including
+  zero and negative values. An ExitCoder wrapped inside another error is therefore
+  honoured, and the outermost ExitCoder in a chain wins.
   Return 1 for every other error.

@@ -2,6 +2,7 @@ package venom
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -89,11 +90,15 @@ func (a *App) Execute(fns ...interface{}) {
 //   - nil error          → 0
 //   - error has ErrorCode → that code
 //   - any other error    → 1
+//
+// Per runtime@ExitCodePolicy the ExitCoder is found with errors.As, so one
+// wrapped inside another error (fmt.Errorf("...: %w", coded)) is honoured.
 func errorExitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	if ec, ok := err.(ExitCoder); ok {
+	var ec ExitCoder
+	if errors.As(err, &ec) {
 		return ec.ErrorCode()
 	}
 	return 1

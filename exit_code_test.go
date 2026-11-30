@@ -2,6 +2,7 @@ package venom
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -14,8 +15,18 @@ type codedError struct {
 func (e *codedError) Error() string  { return e.msg }
 func (e *codedError) ErrorCode() int { return e.code }
 
+// wrappingCodedError implements ExitCoder and wraps another error.
+type wrappingCodedError struct {
+	code  int
+	inner error
+}
+
+func (e *wrappingCodedError) Error() string  { return "outer: " + e.inner.Error() }
+func (e *wrappingCodedError) ErrorCode() int { return e.code }
+func (e *wrappingCodedError) Unwrap() error  { return e.inner }
+
 // TestErrorExitCode verifies the error-to-exit-code mapping in
-// runtime@CommandCompletion.
+// runtime@CommandCompletion and runtime@ExitCodePolicy.
 func TestErrorExitCode(t *testing.T) {
 	tests := []struct {
 		name string
@@ -46,6 +57,27 @@ func TestErrorExitCode(t *testing.T) {
 			name: "command_fails_with_code_negative_is_passed_through",
 			err:  &codedError{code: -1, msg: "negative"},
 			want: -1,
+		},
+		{
+			// Regression: a direct type assertion missed wrapped ExitCoders.
+			name: "wrapped_coded_error_uses_error_code",
+			err:  fmt.Errorf("wrap: %w", &codedError{code: 42, msg: "validation failed"}),
+			want: 42,
+		},
+		{
+			name: "doubly_wrapped_coded_error_uses_error_code",
+			err:  fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", &codedError{code: 7, msg: "deep"})),
+			want: 7,
+		},
+		{
+			name: "outermost_coded_error_wins_over_wrapped_one",
+			err:  &wrappingCodedError{code: 3, inner: &codedError{code: 9, msg: "inner"}},
+			want: 3,
+		},
+		{
+			name: "joined_error_uses_first_coded_error",
+			err:  errors.Join(errors.New("plain"), &codedError{code: 5, msg: "joined"}),
+			want: 5,
 		},
 	}
 
