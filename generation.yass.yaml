@@ -14,16 +14,20 @@ INPUT:
 RETURN:
 - WHEN: every discovered package is processed successfully
   MUST: return nil
-- WHEN: no package contains a discovered call
+- WHEN: no package yields a collected identifier
   MUST: return nil without writing a generated file
 ERROR:
 - WHEN: parser.ParseDir cannot parse the directory
   MUST: 'return an error prefixed by "gen: parsing directory %s: " with the directory and wrapped parser error'
 - WHEN: writing a generated file fails
   MUST: return the write error
+- WHEN: the input directory of a non-main package inside a module cannot be resolved to an absolute path
+  MUST: 'return an error prefixed by "gen: resolving directory %s: " with the directory and wrapped error'
 - CONFORMS: FunctionRegistration::ERROR
 SIDE-EFFECT:
 - MUST: write venom_gen.go into the input directory for each parsed package containing discovered function names
+- WHEN: one directory holds several such packages
+  MUST: write each to the same venom_gen.go path, so the last package in unstable map order wins
 - MUST: write formatted Go source when go/format succeeds
 - WHEN: go/format rejects the generated source
   MUST: write the unformatted source instead and return only any file-write error
@@ -37,6 +41,7 @@ INPUT:
 RETURN:
 - MUST: produce FuncMeta registration data by QualifiedNameDerivation
   USES: QualifiedNameDerivation
+- MUST: use the first declaration, in unstable file order, whose name equals the identifier, without excluding methods
 - MUST: derive CommandPath from the unqualified function name
   CONFORMS: naming@CommandNaming::RETURN
 - WHEN: one or more cmd values are available
@@ -48,7 +53,7 @@ RETURN:
 - MUST: represent the generated source with the shape GeneratedFileShape defines
   USES: GeneratedFileShape
 ERROR:
-- WHEN: no function declaration with the discovered identifier exists in the package's parsed files
+- WHEN: no function or method declaration with the discovered identifier exists in the package's parsed files
   MUST: 'return an error formatted as "gen: function %q not found in source files" with that identifier'
 ---
 spec: AnnotationParsing
@@ -74,6 +79,10 @@ content: |
   From each accepted call, collect only arguments that are direct identifiers. Ignore
   selectors, function literals, and every other argument expression.
   Preserve repeated identifiers and discovery order within the AST traversal.
+  Because the receiver is not type-checked, identifier arguments of unrelated calls such
+  as fang.Execute(ctx, root) or tmpl.Execute(w, data) are collected too and then fail
+  FunctionRegistration's not-found error. A call whose receiver is not an identifier,
+  such as venom.New(...).Execute(fn), is not discovered.
   Skip a package with no collected identifiers. Package and source-file map iteration
   order is not a stable output contract.
 ---
@@ -88,6 +97,13 @@ content: |
   Resolve the input directory to an absolute path before computing that relative
   directory, so a relative input such as "." yields the same FullName as its absolute
   form.
+  The module path is the raw text after "module" on the first go.mod line beginning
+  with "module ", trimmed of whitespace; quotes and trailing comments are not removed.
+  A go.mod without such a line is skipped and the search continues upward.
+  FullName is not guaranteed to equal the runtime function name registry lookup uses:
+  it differs when the last import-path element contains a dot (the runtime writes
+  %2e) and for a main package compiled as a test binary (the runtime uses the import
+  path rather than "main").
   When no module directive is found, retain the parsed package name.
   Append a dot and the unqualified function name to form FullName.
 ---
@@ -116,8 +132,9 @@ content: |
   Skip whitespace after the tag.
   Store required with value "true" without consuming a following value.
   For any other tag followed by another @ or end of input, store an empty value.
-  For a value beginning with a double quote, store runes through the next double quote,
-  without escape processing; an unterminated value extends to end of input.
+  For a value beginning with a double quote, store the runes between that quote and the
+  next double quote, excluding both, without escape processing; an unterminated value
+  extends to end of input. Text after the closing quote is ignored until the next @.
   Otherwise store bare text through the next @ or end of input, trimmed of surrounding
   whitespace.
   Continue scanning after the value. When a tag repeats, the last parsed value wins.

@@ -174,9 +174,10 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
+// TestGenerateRelativeDirKeepsSubpackagePath verifies
+// generation@QualifiedNameDerivation: a relative input directory below the
+// module root still yields the subpackage import path in FullName.
 func TestGenerateRelativeDirKeepsSubpackagePath(t *testing.T) {
-	// A relative input directory below the module root must still yield the
-	// subpackage import path in FullName.
 	modDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(modDir, "go.mod"), []byte("module example.com/mod\n"), 0644); err != nil {
 		t.Fatalf("writing go.mod: %v", err)

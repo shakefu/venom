@@ -37,7 +37,7 @@ func validatePositionalArgs(meta *FuncMeta) {
 		return sorted[i].Position < sorted[j].Position
 	})
 
-	// UniquePositionalPositions — no two positional args share the same position.
+	// duplicate_position — no two positional args share the same position.
 	seen := make(map[int]string, len(sorted))
 	for _, a := range sorted {
 		if prev, dup := seen[a.Position]; dup {
@@ -47,7 +47,7 @@ func validatePositionalArgs(meta *FuncMeta) {
 		seen[a.Position] = a.Name
 	}
 
-	// AtMostOneVariadic — at most one variadic arg per command.
+	// multiple_variadic — at most one variadic arg per command.
 	var variadics []string
 	for _, a := range sorted {
 		if a.Cardinality == ArgVariadic {
@@ -59,7 +59,7 @@ func validatePositionalArgs(meta *FuncMeta) {
 			meta.FullName, variadics))
 	}
 
-	// RequiredBeforeOptional — all required args must precede any optional ones.
+	// required_after_optional — all required args must precede any optional ones.
 	seenOptional := false
 	for _, a := range sorted {
 		if a.Cardinality == ArgOptional {
@@ -71,7 +71,7 @@ func validatePositionalArgs(meta *FuncMeta) {
 		}
 	}
 
-	// VariadicIsLast — a variadic arg must have the highest position.
+	// variadic_not_last — a variadic arg must have the highest position.
 	if len(variadics) == 1 {
 		var variadicPos int
 		var maxNonVariadicPos int
@@ -90,7 +90,7 @@ func validatePositionalArgs(meta *FuncMeta) {
 		}
 	}
 
-	// VariadicIsSlice — variadic args must have type "[]string".
+	// variadic_not_slice — variadic args must have type "[]string".
 	for _, a := range sorted {
 		if a.Cardinality == ArgVariadic && a.Type != "[]string" {
 			panic(fmt.Sprintf("venom: %s: variadic positional arg %q must have type []string, got %q",

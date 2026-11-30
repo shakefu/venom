@@ -60,3 +60,8 @@ content: |
   Otherwise, return the prefix, one underscore, and the transformed flag name.
   Examples: prefix MYAPP and flag server-port become MYAPP_SERVER_PORT; an empty prefix
   and flag server-port become SERVER_PORT; prefix custom remains lowercase.
+  The result is the name passed to viper.BindEnv, not the only name read. At lookup
+  viper replaces hyphens in it with underscores, and AutomaticEnv also reads, with
+  higher priority, the fully uppercased prefix-and-flag form. A lowercase prefix is
+  therefore matched in both its given and uppercased forms, and a hyphen in a supplied
+  prefix is read as an underscore.
