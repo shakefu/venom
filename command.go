@@ -290,12 +290,19 @@ func makeRunFunc(meta *FuncMeta, v *viper.Viper) func(*cobra.Command, []string) 
 	}
 }
 
-// isZero reports whether val is the zero value for its type.
+// isZero implements parameters@RequiredFlagPolicy's zero test: val is zero
+// when it is nil, the zero value for its type, or a zero-length slice. Viper
+// returns an allocated empty slice for an unset []string flag, so length, not
+// nil-ness, decides whether a slice was supplied.
 func isZero(val interface{}) bool {
 	if val == nil {
 		return true
 	}
-	return reflect.DeepEqual(val, reflect.Zero(reflect.TypeOf(val)).Interface())
+	rv := reflect.ValueOf(val)
+	if rv.Kind() == reflect.Slice {
+		return rv.Len() == 0
+	}
+	return rv.IsZero()
 }
 
 // convertArg converts a string argument to the given Go type.

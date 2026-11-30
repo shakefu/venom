@@ -493,7 +493,8 @@ func TestIsZero(t *testing.T) {
 		{"zero duration", time.Duration(0), true},
 		{"non-zero duration", 5 * time.Second, false},
 		{"nil slice", ([]string)(nil), true},
-		{"empty slice", []string{}, false}, // empty but not nil
+		{"empty slice", []string{}, true}, // what viper returns for an unset []string flag
+		{"non-empty slice", []string{"a"}, false},
 	}
 
 	for _, tc := range cases {
