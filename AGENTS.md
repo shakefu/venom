@@ -69,8 +69,8 @@ reporting, troubleshooting).
   `workflow_call` from the release), not on branch pushes. `ci.yaml`'s
   `Validate` job fails when a managed file drifts from `common-repo apply`.
 - Regenerating `example/*/venom_gen.go` needs `venom` on `PATH`
-  (`go install ./cmd/venom && go generate ./...`); no test checks that they
-  are current.
+  (`go install ./cmd/venom && go generate ./...`); `gen/examples_test.go`
+  fails when they are not current.
 
 ## Test/build commands
 
