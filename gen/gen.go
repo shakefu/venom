@@ -12,8 +12,10 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -73,10 +75,13 @@ func Generate(dir string) error {
 		return fmt.Errorf("gen: parsing directory %s: %w", dir, err)
 	}
 
-	for pkgName, pkg := range pkgs {
+	// Implements generation@SourceDiscovery: packages and files are visited in
+	// name order so the output does not depend on map iteration order.
+	for _, pkgName := range slices.Sorted(maps.Keys(pkgs)) {
+		pkg := pkgs[pkgName]
 		files := make([]*ast.File, 0, len(pkg.Files))
-		for _, f := range pkg.Files {
-			files = append(files, f)
+		for _, fileName := range slices.Sorted(maps.Keys(pkg.Files)) {
+			files = append(files, pkg.Files[fileName])
 		}
 
 		funcNames := newDiscovery(files).findExecuteCalls(files)
@@ -434,12 +439,15 @@ func (d *discovery) isAppCall(file *ast.File, call *ast.CallExpr) bool {
 	return false
 }
 
-// extractFuncMeta finds a function declaration by name and extracts its metadata.
+// extractFuncMeta finds a function declaration by name and extracts its
+// metadata. Implements generation@FunctionRegistration: files are searched in
+// the given (filename) order and methods never match, since a method cannot be
+// the function a bare identifier argument names.
 func extractFuncMeta(fset *token.FileSet, files []*ast.File, funcName string, pkgPath string) (*funcInfo, error) {
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != funcName {
+			if !ok || fn.Recv != nil || fn.Name.Name != funcName {
 				continue
 			}
 

@@ -27,7 +27,7 @@ ERROR:
 SIDE-EFFECT:
 - MUST: write venom_gen.go into the input directory for each parsed package containing discovered function names
 - WHEN: one directory holds several such packages
-  MUST: write each to the same venom_gen.go path, so the last package in unstable map order wins
+  MUST: write each to the same venom_gen.go path in ascending package-name order, so the last package name wins
 - MUST: write formatted Go source when go/format succeeds
 - WHEN: go/format rejects the generated source
   MUST: write the unformatted source instead and return only any file-write error
@@ -42,7 +42,8 @@ INPUT:
 RETURN:
 - MUST: produce FuncMeta registration data by QualifiedNameDerivation
   USES: QualifiedNameDerivation
-- MUST: use the first declaration, in unstable file order, whose name equals the identifier, without excluding methods
+- MUST: use the first function declaration whose name equals the identifier, searching files in ascending filename order and each file in source order
+- MUST-NOT: match a method declaration, which has a receiver, whatever its name
 - MUST: derive CommandPath from the unqualified function name
   CONFORMS: naming@CommandNaming::RETURN
 - WHEN: one or more cmd values are available
@@ -54,7 +55,7 @@ RETURN:
 - MUST: represent the generated source with the shape GeneratedFileShape defines
   USES: GeneratedFileShape
 ERROR:
-- WHEN: no function or method declaration with the discovered identifier exists in the package's parsed files
+- WHEN: no function declaration without a receiver has the discovered identifier as its name in the package's parsed files
   MUST: 'return an error formatted as "gen: function %q not found in source files" with that identifier'
 ---
 spec: AnnotationParsing
@@ -104,9 +105,12 @@ content: |
   multi-value call, a method call, a function value, or another package's function.
   From each accepted call, collect only arguments that are direct identifiers. Ignore
   selectors, function literals, and every other argument expression.
-  Preserve repeated identifiers and discovery order within the AST traversal.
-  Skip a package with no collected identifiers. Package and source-file map iteration
-  order is not a stable output contract.
+  Process packages in ascending package-name order and, within a package, files in
+  ascending filename order (byte-wise comparison of the path ParseDir reports), so the
+  same sources always produce the same output.
+  Preserve repeated identifiers and discovery order: file order, then depth-first source
+  order of the AST traversal within each file.
+  Skip a package with no collected identifiers.
 ---
 design: QualifiedNameDerivation
 type: algorithm
