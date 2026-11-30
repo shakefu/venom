@@ -672,12 +672,8 @@ func findModulePath(dir string) (string, string) {
 		modFile := filepath.Join(d, "go.mod")
 		data, err := os.ReadFile(modFile)
 		if err == nil {
-			lines := strings.Split(string(data), "\n")
-			for _, line := range lines {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "module ") {
-					return strings.TrimSpace(strings.TrimPrefix(line, "module")), d
-				}
+			if modPath := parseModulePath(data); modPath != "" {
+				return modPath, d
 			}
 		}
 		parent := filepath.Dir(d)
@@ -686,6 +682,63 @@ func findModulePath(dir string) (string, string) {
 		}
 		d = parent
 	}
+}
+
+// parseModulePath returns the module path declared by go.mod content, or ""
+// when it declares none. Implements generation@QualifiedNameDerivation: the
+// directive is read as go.mod syntax (single-line or block form, bare or
+// quoted path, trailing // comment) rather than as raw line text.
+func parseModulePath(data []byte) string {
+	inBlock := false
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+
+		if !inBlock {
+			rest, ok := strings.CutPrefix(line, "module")
+			if !ok || (rest != "" && !strings.ContainsRune(" \t(\"`", rune(rest[0]))) {
+				continue
+			}
+			rest = strings.TrimSpace(rest)
+			if after, ok := strings.CutPrefix(rest, "("); ok {
+				// Block form: the path is on a following line.
+				if after = strings.TrimSpace(after); after != "" && !strings.HasPrefix(after, "//") {
+					return ""
+				}
+				inBlock = true
+				continue
+			}
+			line = rest
+		}
+
+		switch {
+		case line == "" || strings.HasPrefix(line, "//"):
+			if inBlock {
+				continue
+			}
+			return ""
+		case line[0] == ')':
+			return ""
+		case line[0] == '"' || line[0] == '`':
+			quoted, err := strconv.QuotedPrefix(line)
+			if err != nil {
+				return ""
+			}
+			path, err := strconv.Unquote(quoted)
+			if err != nil {
+				return ""
+			}
+			return path
+		default:
+			if i := strings.Index(line, "//"); i >= 0 {
+				line = line[:i]
+			}
+			if i := strings.IndexAny(line, " \t"); i >= 0 {
+				line = line[:i]
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 // writeGenFile writes venom_gen.go to the given directory.
