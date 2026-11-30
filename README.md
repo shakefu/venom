@@ -271,7 +271,7 @@ app := venom.New(
 app.Execute(serve, initProject)
 ```
 
-Callbacks fire after Venom completes its internal setup (env prefix, config paths, config file read, command tree, persistent flag binding) and before the CLI dispatches. A non-nil return aborts: `Execute` handles the error with its standard error exit policy; `Build` returns the error to the caller with no artifacts.
+Callbacks fire after Venom completes its internal setup (env prefix, config paths, config file read, command tree, flag-binding hook installed) and before the CLI dispatches. Flags are bound to viper later, when cobra runs that `PersistentPreRunE` hook for the executing command, so callbacks see config-file and environment values but not flag bindings. A non-nil return aborts: `Execute` handles the error with its standard error exit policy; `Build` returns the error to the caller with no artifacts.
 
 > If you call `v.Unmarshal(&cfg)` inside `WithViper`, remember that viper uses `mapstructure` tags, not `yaml` or `json`.
 
