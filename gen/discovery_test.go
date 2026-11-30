@@ -2,6 +2,7 @@ package gen
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -220,6 +221,96 @@ func main() {
 	}
 	if names, want := registeredNames(got), []string{"main.serve"}; !reflect.DeepEqual(names, want) {
 		t.Errorf("registered %v, want %v\n%s", names, want, got)
+	}
+}
+
+// TestGenerateSkipsMethods verifies generation@FunctionRegistration: a method
+// sharing the discovered identifier's name is never used, even when it is
+// declared before the function.
+func TestGenerateSkipsMethods(t *testing.T) {
+	got, err := generateSources(t, map[string]string{"main.go": `package main
+
+import "github.com/shakefu/venom"
+
+type server struct{}
+
+func (s *server) serve(methodOnly string) {}
+
+func serve(port int) {}
+
+func main() {
+	venom.Execute(serve)
+}
+`})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if !strings.Contains(got, `Name: "port"`) || strings.Contains(got, "methodOnly") {
+		t.Errorf("registration was not built from the function declaration:\n%s", got)
+	}
+
+	_, err = generateSources(t, map[string]string{"main.go": `package main
+
+import "github.com/shakefu/venom"
+
+type server struct{}
+
+func (s *server) serve() {}
+
+func main() {
+	venom.Execute(serve)
+}
+`})
+	if want := `gen: function "serve" not found in source files`; err == nil || err.Error() != want {
+		t.Errorf("method-only package: got error %v, want %q", err, want)
+	}
+}
+
+// TestGenerateIsDeterministicAcrossFiles verifies generation@SourceDiscovery
+// and generation@FunctionRegistration: files are processed in filename order,
+// so registration order and the declaration chosen for a name declared in
+// several files do not vary between runs.
+func TestGenerateIsDeterministicAcrossFiles(t *testing.T) {
+	sources := map[string]string{
+		"a_first.go": `package main
+
+func serve(fromFirst string) {}
+
+func main() {
+	app.Execute(alpha)
+}
+`,
+		"b_second.go": `package main
+
+func serve(fromSecond string) {}
+
+func alpha() {}
+
+func beta() {}
+`,
+		"c_third.go": `package main
+
+import "github.com/shakefu/venom"
+
+var app = venom.New()
+
+func run() {
+	venom.Execute(beta, serve)
+}
+`,
+	}
+	want := []string{"main.alpha", "main.beta", "main.serve"}
+	for i := 0; i < 25; i++ {
+		got, err := generateSources(t, sources)
+		if err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if names := registeredNames(got); !reflect.DeepEqual(names, want) {
+			t.Fatalf("run %d: registered %v, want %v", i, names, want)
+		}
+		if !strings.Contains(got, "fromFirst") || strings.Contains(got, "fromSecond") {
+			t.Fatalf("run %d: serve was not taken from the first file by name:\n%s", i, got)
+		}
 	}
 }
 
