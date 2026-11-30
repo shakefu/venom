@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -150,30 +151,81 @@ func TestPositionalArgZeroFallback(t *testing.T) {
 	}
 }
 
+// TestUnsupportedPositionalType verifies parameters@ValueResolution ERROR: a
+// positional argument whose type is outside the supported set returns an
+// error instead of being passed as a string and panicking in the reflective
+// call, whether the value comes from the command line, a default, or the
+// zero-value fallback.
+func TestUnsupportedPositionalType(t *testing.T) {
+	cases := []struct {
+		name string
+		def  string
+		args []string
+	}{
+		{"argument_present", "", []string{"7"}},
+		{"default_used", "3", nil},
+		{"zero_fallback", "", nil},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			meta := &FuncMeta{
+				FullName:    "test.unsupported",
+				CommandPath: []string{"unsupported"},
+				PositionalArgs: []PositionalArgMeta{
+					{Name: "count", Type: "uint", Position: 0, Cardinality: ArgOptional, Default: tc.def},
+				},
+				Func: func(ctx context.Context, count uint) error {
+					called = true
+					return nil
+				},
+			}
+
+			cmd := buildCommand(meta, viper.New())
+			cmd.SetContext(context.Background())
+
+			err := cmd.RunE(cmd, tc.args)
+			if err == nil {
+				t.Fatal("expected unsupported parameter type error, got nil")
+			}
+			if want := `unsupported parameter type "uint" for argument "count"`; err.Error() != want {
+				t.Errorf("error = %q, want %q", err.Error(), want)
+			}
+			if called {
+				t.Error("command function was invoked despite the unsupported type")
+			}
+		})
+	}
+}
+
 // TestConvertArg verifies the helper used by makeRunFunc to convert string
 // CLI arguments to typed values.
 func TestConvertArg(t *testing.T) {
 	tests := []struct {
-		name string
-		s    string
-		typ  string
-		want interface{}
+		name   string
+		s      string
+		typ    string
+		want   interface{}
+		wantOK bool
 	}{
-		{"string_passthrough", "hello", "string", "hello"},
-		{"int", "42", "int", 42},
-		{"int64", "9000000000", "int64", int64(9000000000)},
-		{"float64", "3.14", "float64", 3.14},
-		{"bool_true", "true", "bool", true},
-		{"bool_false", "false", "bool", false},
-		{"unknown_type_falls_through_to_string", "x", "?", "x"},
+		{"string_passthrough", "hello", "string", "hello", true},
+		{"int", "42", "int", 42, true},
+		{"int64", "9000000000", "int64", int64(9000000000), true},
+		{"float64", "3.14", "float64", 3.14, true},
+		{"bool_true", "true", "bool", true, true},
+		{"bool_false", "false", "bool", false, true},
+		{"duration", "90s", "time.Duration", 90 * time.Second, true},
+		{"unsupported_type", "7", "uint", nil, false},
+		{"slice_is_not_scalar", "x", "[]string", nil, false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := convertArg(tt.s, tt.typ)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("convertArg(%q, %q) = %v (%T), want %v (%T)",
-					tt.s, tt.typ, got, got, tt.want, tt.want)
+			got, ok := convertArg(tt.s, tt.typ)
+			if ok != tt.wantOK || !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("convertArg(%q, %q) = %v (%T), %v, want %v (%T), %v",
+					tt.s, tt.typ, got, got, ok, tt.want, tt.want, tt.wantOK)
 			}
 		})
 	}
@@ -183,23 +235,25 @@ func TestConvertArg(t *testing.T) {
 // positional arg type.
 func TestZeroForType(t *testing.T) {
 	tests := []struct {
-		typ  string
-		want interface{}
+		typ    string
+		want   interface{}
+		wantOK bool
 	}{
-		{"string", ""},
-		{"int", 0},
-		{"int64", int64(0)},
-		{"float64", float64(0)},
-		{"bool", false},
-		{"unknown", ""},
+		{"string", "", true},
+		{"int", 0, true},
+		{"int64", int64(0), true},
+		{"float64", float64(0), true},
+		{"bool", false, true},
+		{"time.Duration", time.Duration(0), true},
+		{"uint", nil, false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.typ, func(t *testing.T) {
-			got := zeroForType(tt.typ)
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("zeroForType(%q) = %v (%T), want %v (%T)",
-					tt.typ, got, got, tt.want, tt.want)
+			got, ok := zeroForType(tt.typ)
+			if ok != tt.wantOK || !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("zeroForType(%q) = %v (%T), %v, want %v (%T), %v",
+					tt.typ, got, got, ok, tt.want, tt.want, tt.wantOK)
 			}
 		})
 	}

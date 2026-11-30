@@ -76,6 +76,10 @@ RETURN:
 ERROR:
 - WHEN: a flag parameter's type is outside ParameterTypes
   MUST: return an error formatted as "unsupported parameter type %q for flag %q" with its type and flag name
+- WHEN: a non-variadic positional argument's type is outside the scalar ParameterTypes
+  MUST: return an error formatted as "unsupported parameter type %q for argument %q" with its type and argument name
+- WHEN: a parameter's type is unsupported
+  MUST-NOT: invoke the command function or panic in the reflective call
 INVARIANT:
 - MUST-NOT: resolve a positional argument from environment or config-file values
 ---
@@ -214,9 +218,10 @@ content: |
   An empty default annotation is indistinguishable from an absent default.
   Ignore every scalar conversion error and use the value ParameterTypes catalogues
   for that conversion.
-  For a non-variadic type outside ParameterTypes, pass the text unchanged, or an empty
-  string when absent, as a Go string. No unsupported-type error is returned, so the
-  reflective call panics unless the parameter is a string.
+  A non-variadic type must be a scalar ParameterTypes type, which is every catalogued
+  type except []string. For any other type, stop with the unsupported-type error
+  ValueResolution specifies, whether or not the argument is present and whether or not
+  it has a default. Never fall back to passing the text as a Go string.
 ---
 design: RequiredFlagPolicy
 type: algorithm
