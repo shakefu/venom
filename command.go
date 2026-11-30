@@ -265,12 +265,16 @@ func makeRunFunc(meta *FuncMeta, v *viper.Viper) func(*cobra.Command, []string) 
 					val = []string{}
 				}
 			default:
+				var ok bool
 				if pa.Position < len(args) {
-					val = convertArg(args[pa.Position], pa.Type)
+					val, ok = convertArg(args[pa.Position], pa.Type)
 				} else if pa.Default != "" {
-					val = convertArg(pa.Default, pa.Type)
+					val, ok = convertArg(pa.Default, pa.Type)
 				} else {
-					val = zeroForType(pa.Type)
+					val, ok = zeroForType(pa.Type)
+				}
+				if !ok {
+					return fmt.Errorf("unsupported parameter type %q for argument %q", pa.Type, pa.Name)
 				}
 			}
 			fnArgs = append(fnArgs, reflect.ValueOf(val))
@@ -305,43 +309,50 @@ func isZero(val interface{}) bool {
 	return rv.IsZero()
 }
 
-// convertArg converts a string argument to the given Go type.
-func convertArg(s string, typ string) interface{} {
+// convertArg converts a string argument to the given Go type, implementing
+// the scalar text conversions of parameters@ParameterTypes. ok is false when
+// typ is not a supported scalar positional type.
+func convertArg(s string, typ string) (val interface{}, ok bool) {
 	switch typ {
+	case "string":
+		return s, true
 	case "int":
 		v, _ := strconv.Atoi(s)
-		return v
+		return v, true
 	case "int64":
 		v, _ := strconv.ParseInt(s, 10, 64)
-		return v
+		return v, true
 	case "float64":
 		v, _ := strconv.ParseFloat(s, 64)
-		return v
+		return v, true
 	case "bool":
 		v, _ := strconv.ParseBool(s)
-		return v
+		return v, true
 	case "time.Duration":
 		v, _ := time.ParseDuration(s)
-		return v
-	default: // "string" and anything else
-		return s
+		return v, true
+	default:
+		return nil, false
 	}
 }
 
-// zeroForType returns the zero value for the given Go type string.
-func zeroForType(typ string) interface{} {
+// zeroForType returns the zero value for the given Go type string. ok is
+// false when typ is not a supported scalar positional type.
+func zeroForType(typ string) (val interface{}, ok bool) {
 	switch typ {
+	case "string":
+		return "", true
 	case "int":
-		return 0
+		return 0, true
 	case "int64":
-		return int64(0)
+		return int64(0), true
 	case "float64":
-		return float64(0)
+		return float64(0), true
 	case "bool":
-		return false
+		return false, true
 	case "time.Duration":
-		return time.Duration(0)
-	default: // "string"
-		return ""
+		return time.Duration(0), true
+	default:
+		return nil, false
 	}
 }
