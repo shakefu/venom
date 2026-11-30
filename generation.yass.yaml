@@ -76,7 +76,7 @@ content: |
   Do not recurse into subdirectories.
   Within every parsed file, inspect every call expression. Accept a selector call whose
   selected name is Execute or Build only when its receiver, ignoring parentheses, is the
-  venom package identifier or a venom App identifier. Every other call, such as
+  venom package identifier or a venom App expression. Every other call, such as
   fang.Execute(ctx, root) or tmpl.Execute(w, data), contributes nothing.
   Discovery is syntactic: it uses go/ast identifier resolution, not a type checker.
   The venom package identifier of a file is the name its import declaration binds to
@@ -86,20 +86,22 @@ content: |
   venom is not the package.
   A venom App type is App selected from the venom package identifier, or a pointer to
   it, judged by the imports of the file containing the type expression.
+  A venom App expression, ignoring parentheses, is one of:
+  - a New call on the venom package identifier, so the direct chain
+    venom.New(...).Execute(fn) is discovered;
+  - a call by plain identifier of a package-level function, not a method, declared in
+    any parsed file of the package with exactly one result of a venom App type;
+  - a venom App identifier.
   A venom App identifier is an identifier that resolves, by lexical scope within its
   file or to a package-level variable declared in any parsed file of the package, to
   one of:
   - a function parameter, receiver, or named result declared with a venom App type;
   - a var declaration with a venom App type;
   - a var declaration without a type, or a short variable declaration, that has as many
-    initializers as names and whose corresponding initializer, ignoring parentheses, is
-    a New call on the venom package identifier, another venom App identifier, or a call
-    by plain identifier of a package-level function, not a method, declared in the
-    package with exactly one result of a venom App type.
+    initializers as names and whose corresponding initializer is a venom App expression.
   An App reached any other way is not recognized and its calls are not discovered: a
   struct field or other selector, an index expression, an identifier initialized from a
-  multi-value call, a method call, a function value, or another package's function, and
-  a receiver that is itself a call, such as venom.New(...).Execute(fn).
+  multi-value call, a method call, a function value, or another package's function.
   From each accepted call, collect only arguments that are direct identifiers. Ignore
   selectors, function literals, and every other argument expression.
   Preserve repeated identifiers and discovery order within the AST traversal.
