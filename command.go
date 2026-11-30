@@ -88,21 +88,20 @@ func makeArgsValidator(posArgs []PositionalArgMeta) cobra.PositionalArgs {
 	return cobra.ExactArgs(requiredCount)
 }
 
-// attachCommand walks (or creates) intermediate commands so that cmd is placed
-// at the correct depth. For path ["init", "project"], an "init" parent is
-// created if it does not already exist, and "project" is added as its child.
+// attachCommand implements runtime@CommandTree attachment. It walks (or
+// creates) intermediate commands so that cmd is placed at the correct depth.
+// For path ["init", "project"], an "init" parent is created if it does not
+// already exist, and "project" is added as its child.
+//
+// When cmd's own path is already occupied by a placeholder (a descendant was
+// registered first), cmd replaces the placeholder and adopts its children, so
+// registration order does not change which commands are reachable.
 func attachCommand(root *cobra.Command, path []string, cmd *cobra.Command) {
 	parent := root
 
 	// Walk all segments except the last one, creating placeholders as needed.
 	for _, seg := range path[:len(path)-1] {
-		var found *cobra.Command
-		for _, child := range parent.Commands() {
-			if child.Name() == seg {
-				found = child
-				break
-			}
-		}
+		found := findChild(parent, seg)
 		if found == nil {
 			found = &cobra.Command{
 				Use: seg,
@@ -112,7 +111,27 @@ func attachCommand(root *cobra.Command, path []string, cmd *cobra.Command) {
 		parent = found
 	}
 
+	// Merge into a placeholder occupying the final path. An executable
+	// command of the same name is left alone: equal final paths are not
+	// deduplicated.
+	if existing := findChild(parent, path[len(path)-1]); existing != nil && !existing.Runnable() {
+		children := existing.Commands()
+		existing.RemoveCommand(children...)
+		cmd.AddCommand(children...)
+		parent.RemoveCommand(existing)
+	}
+
 	parent.AddCommand(cmd)
+}
+
+// findChild returns the first direct child of parent named name, or nil.
+func findChild(parent *cobra.Command, name string) *cobra.Command {
+	for _, child := range parent.Commands() {
+		if child.Name() == name {
+			return child
+		}
+	}
+	return nil
 }
 
 // registerFlag adds a flag to cmd based on the parameter's type.

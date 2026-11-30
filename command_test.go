@@ -205,6 +205,52 @@ func TestAttachCommand(t *testing.T) {
 	})
 }
 
+// TestCommandTreeRegistrationOrder verifies runtime@CommandTree: a parent and
+// its descendant build the same reachable commands whichever is registered
+// first. Registering the child first used to leave an unreachable second
+// "serve" sibling beside the placeholder.
+func TestCommandTreeRegistrationOrder(t *testing.T) {
+	for _, order := range []string{"parent first", "child first"} {
+		t.Run(order, func(t *testing.T) {
+			var called []string
+			serve := &FuncMeta{
+				FullName:    "main.serve",
+				CommandPath: []string{"serve"},
+				Func:        func(ctx context.Context) error { called = append(called, "serve"); return nil },
+			}
+			serveTLS := &FuncMeta{
+				FullName:    "main.serve_tls",
+				CommandPath: []string{"serve", "tls"},
+				Func:        func(ctx context.Context) error { called = append(called, "serve tls"); return nil },
+			}
+			metas := []*FuncMeta{serve, serveTLS}
+			if order == "child first" {
+				metas = []*FuncMeta{serveTLS, serve}
+			}
+
+			root := buildCommandTree("app", metas, viper.New())
+
+			var names []string
+			for _, c := range root.Commands() {
+				names = append(names, c.Name())
+			}
+			if !reflect.DeepEqual(names, []string{"serve"}) {
+				t.Fatalf("root children = %v, want exactly one \"serve\"", names)
+			}
+
+			for _, args := range [][]string{{"serve"}, {"serve", "tls"}} {
+				root.SetArgs(args)
+				if err := root.Execute(); err != nil {
+					t.Fatalf("Execute(%v): %v", args, err)
+				}
+			}
+			if want := []string{"serve", "serve tls"}; !reflect.DeepEqual(called, want) {
+				t.Fatalf("invoked %v, want %v", called, want)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // TestBuildCommand
 // ---------------------------------------------------------------------------
