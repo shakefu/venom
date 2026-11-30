@@ -226,8 +226,8 @@ func TestRequiredBeforeOptional(t *testing.T) {
 	}
 }
 
-// TestVariadicIsLast verifies spec obligation: a variadic positional arg must be
-// the last positional arg.
+// TestVariadicIsLast verifies registry@PositionalValidation: a variadic
+// positional arg must have the highest position, whatever the positions are.
 func TestVariadicIsLast(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -249,6 +249,32 @@ func TestVariadicIsLast(t *testing.T) {
 				{Name: "dest", Type: "string", Position: 1, Cardinality: ArgRequired},
 			},
 			shouldPanic: true,
+		},
+		{
+			// Regression: a non-variadic arg at position zero used to be
+			// ignored by the check, so this registered without panicking.
+			name: "variadic_below_position_zero",
+			args: []PositionalArgMeta{
+				{Name: "files", Type: "[]string", Position: -1, Cardinality: ArgVariadic},
+				{Name: "dest", Type: "string", Position: 0, Cardinality: ArgRequired},
+			},
+			shouldPanic: true,
+		},
+		{
+			name: "variadic_below_negative_position",
+			args: []PositionalArgMeta{
+				{Name: "files", Type: "[]string", Position: -2, Cardinality: ArgVariadic},
+				{Name: "dest", Type: "string", Position: -1, Cardinality: ArgRequired},
+			},
+			shouldPanic: true,
+		},
+		{
+			name: "variadic_last_after_position_zero_only",
+			args: []PositionalArgMeta{
+				{Name: "dest", Type: "string", Position: -1, Cardinality: ArgRequired},
+				{Name: "files", Type: "[]string", Position: 0, Cardinality: ArgVariadic},
+			},
+			shouldPanic: false,
 		},
 	}
 

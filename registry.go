@@ -71,22 +71,19 @@ func validatePositionalArgs(meta *FuncMeta) {
 		}
 	}
 
-	// variadic_not_last — a variadic arg must have the highest position.
+	// variadic_not_last — a variadic arg must have the highest position,
+	// whatever the positions are (zero and negative included). sorted is in
+	// ascending position order with no duplicates, so the variadic must be
+	// its final element.
 	if len(variadics) == 1 {
-		var variadicPos int
-		var maxNonVariadicPos int
-		var maxNonVariadicName string
-		for _, a := range sorted {
-			if a.Cardinality == ArgVariadic {
-				variadicPos = a.Position
-			} else if a.Position > maxNonVariadicPos {
-				maxNonVariadicPos = a.Position
-				maxNonVariadicName = a.Name
+		last := sorted[len(sorted)-1]
+		if last.Cardinality != ArgVariadic {
+			for _, a := range sorted {
+				if a.Cardinality == ArgVariadic {
+					panic(fmt.Sprintf("venom: %s: variadic arg %q (position %d) must be after all other positional args (e.g. %q at position %d)",
+						meta.FullName, a.Name, a.Position, last.Name, last.Position))
+				}
 			}
-		}
-		if maxNonVariadicName != "" && variadicPos <= maxNonVariadicPos {
-			panic(fmt.Sprintf("venom: %s: variadic arg %q (position %d) must be after all other positional args (e.g. %q at position %d)",
-				meta.FullName, variadics[0], variadicPos, maxNonVariadicName, maxNonVariadicPos))
 		}
 	}
 
