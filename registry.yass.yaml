@@ -8,9 +8,12 @@ version: v1
 ---
 spec: Register
 INPUT:
-- MUST: accept a FuncMeta pointer
+- MUST: accept a non-nil FuncMeta pointer
 - MUST: validate positional metadata before storing it
   CONFORMS: PositionalValidation
+ERROR:
+- WHEN: the supplied pointer is nil
+  MUST: panic with a nil-pointer dereference before acquiring the registry mutex
 SIDE-EFFECT:
 - MUST: store the supplied metadata pointer in the global registry under FullName
 - WHEN: FullName is already registered
@@ -23,7 +26,7 @@ spec: MetadataLookup
 INPUT:
 - MUST: accept one function value
 RETURN:
-- WHEN: the function's runtime-qualified name is registered
+- WHEN: the function's runtime-qualified name, taken verbatim from runtime.FuncForPC, is registered
   MUST: return its registered metadata pointer
 - MUST: assign the supplied function value to the returned metadata's Func field
 ERROR:
@@ -51,7 +54,7 @@ ERROR:
 - WHEN: a required positional argument follows an optional argument by position
   MUST: panic with the required_after_optional message
   USES: RegistrationPanics
-- WHEN: a variadic positional argument does not have the highest position
+- WHEN: a variadic positional argument's position is below that of a non-variadic argument whose position is greater than zero
   MUST: panic with the variadic_not_last message
   USES: RegistrationPanics
 - WHEN: a variadic positional argument's type is not []string

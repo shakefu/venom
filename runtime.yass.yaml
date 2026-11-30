@@ -43,8 +43,13 @@ INPUT:
 - MUST: configure viper and install the executing-command flag-binding hook during preparation
   CONFORMS: Configuration
 ERROR:
-- WHEN: metadata resolution, viper setup, an extension, or fang dispatch returns an error
-  MUST: print that error to standard error
+- WHEN: metadata resolution, viper setup, or an extension returns an error
+  MUST: print that error once to standard error
+- WHEN: fang dispatch returns an error
+  MUST: print that error to standard error again, after fang's own error handler has already rendered it
+- WHEN: a supplied value is not a function
+  MUST: panic rather than print or exit
+  CONFORMS: registry@MetadataLookup::ERROR
 - WHEN: metadata resolution, viper setup, an extension, or fang dispatch returns an error
   MUST: exit with the code ExitCodePolicy selects for that error
   USES: ExitCodePolicy
@@ -70,6 +75,9 @@ RETURN:
 ERROR:
 - WHEN: metadata resolution, viper setup, or an extension returns an error
   MUST: return a nil cobra root, a nil viper instance, and that error
+- WHEN: a supplied value is not a function
+  MUST: panic rather than return an error
+  CONFORMS: registry@MetadataLookup::ERROR
 INVARIANT:
 - MUST-NOT: dispatch the constructed command through fang or cobra
 ---
@@ -100,8 +108,11 @@ RETURN:
   USES: parameters@PositionalArgumentCounts
 - MUST: create a placeholder without RunE for every missing intermediate path segment
 - MUST: reuse an existing intermediate command whose name matches the next path segment
-- MUST: permit an executable command to have child commands
-- MUST: attach every final command without deduplicating equal final paths
+- WHEN: an executable command is attached before its descendants
+  MUST: attach those descendants beneath it, leaving it executable
+- MUST: attach every final command as a new child without deduplicating equal final paths or merging into an existing placeholder
+- WHEN: a final command's path equals an already-created placeholder
+  MUST: add it as a second sibling of the same name, which cobra resolves to the earlier placeholder so the function is unreachable
 ERROR:
 - WHEN: registered metadata has an empty command path
   MUST: panic while selecting the final path segment
@@ -137,7 +148,9 @@ SIDE-EFFECT:
   MUST: pass the constructed cobra root to its non-nil callback
 - WHEN: an extension targets viper
   MUST: pass the per-app viper instance to its non-nil callback
-- MUST: preserve callback mutations in the artifacts returned or dispatched
+- MUST: preserve callback mutations in the artifacts Build returns
+- WHEN: dispatching through Execute
+  MUST: pass the mutated root to fang, which overwrites root.Version with the version resolved before extensions ran, sets SilenceUsage and SilenceErrors, replaces the help function, and adds its own commands
 INVARIANT:
 - MUST: assign extension positions densely from zero through one less than the extension count
 ---
@@ -278,6 +291,7 @@ design: ExitCodePolicy
 type: algorithm
 content: |
   Return 0 for a nil error.
-  When the error implements ExitCoder, return its ErrorCode() value unchanged,
-  including zero and negative values.
+  When the error value itself implements ExitCoder, return its ErrorCode() value
+  unchanged, including zero and negative values. Do not unwrap: an ExitCoder wrapped
+  inside another error is not detected.
   Return 1 for every other error.

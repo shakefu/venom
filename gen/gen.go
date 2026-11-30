@@ -89,7 +89,8 @@ func Generate(dir string) error {
 			// For non-main packages, compute import path from go.mod.
 			modPath, modDir := findModulePath(dir)
 			if modPath != "" {
-				// modDir is absolute, so dir must be too or Rel fails.
+				// Implements generation@QualifiedNameDerivation: modDir is
+				// absolute, so dir must be too or Rel fails.
 				absDir, err := filepath.Abs(dir)
 				if err != nil {
 					return fmt.Errorf("gen: resolving directory %s: %w", dir, err)

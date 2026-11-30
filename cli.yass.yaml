@@ -1,7 +1,8 @@
 # yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
 ---
 description: >
-  The standalone venom code-generator command. Its root owns one generate subcommand,
+  The standalone venom code-generator command. Its root registers one generate subcommand
+  (cobra adds its default help and completion commands),
   which accepts an optional package directory, delegates to gen.Generate, and uses the
   process's simple error-and-exit policy.
 version: v1
@@ -16,7 +17,7 @@ RETURN:
 - MUST: return normally when the root command succeeds
 ERROR:
 - WHEN: root.Execute returns an error
-  MUST: print that error to standard error
+  MUST: 'print that error on its own line to standard error, after cobra has already printed "Error: " with the error and, for flag, argument, and RunE errors, the command usage'
 - WHEN: root.Execute returns an error
   MUST: exit with code 1
 ---

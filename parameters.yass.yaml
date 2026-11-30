@@ -9,12 +9,15 @@ version: v1
 ---
 spec: ParameterExtraction
 INPUT:
-- MUST: accept a Go function parameter list and trailing comments
+- MUST: accept a Go function parameter list and the source file's comments
 - MUST: consume the annotations AnnotationCatalog catalogues
   USES: AnnotationCatalog
 RETURN:
 - MUST: skip every parameter whose rendered type is context.Context wherever it appears
-- MUST: apply one field's trailing-comment annotations to every name declared by that field
+- MUST: take a field's annotations from the first comment that begins on the same source line as the field's first token, applying them to every name that field declares
+- WHEN: several fields begin on one source line
+  MUST: apply that same first comment to each of them, ignoring later comments on the line
+- MUST-NOT: read annotations from a comment on the line above a parameter
 - WHEN: a non-context parameter carries no arg annotation
   MUST: emit flag metadata for every declared name, including unsupported type strings
   SEE: FlagParameter
@@ -44,6 +47,8 @@ ERROR:
   MUST: panic through pflag rather than return an error
 - WHEN: two parameters on one command register the same nonempty shorthand
   MUST: panic through pflag rather than return an error
+- WHEN: a shorthand is longer than one ASCII character
+  MUST: panic through pflag while the command tree is built
 ---
 spec: PositionalParameter
 INPUT:
@@ -61,7 +66,7 @@ INVARIANT:
 spec: ValueResolution
 INPUT:
 - MUST: accept bound viper state, command flags, and positional text
-- MUST: apply the conversions and zero values ParameterTypes catalogues
+- MUST: apply the ParameterTypes text conversions and zero values to positional arguments and annotation defaults only
   USES: ParameterTypes
 RETURN:
 - MUST: resolve each supported flag from viper by FlagValueResolution
@@ -85,6 +90,8 @@ ERROR:
   MUST: return an error formatted as "required flag %q not set" with its flag name
 - WHEN: a required positional argument's position is not present in the supplied argument slice
   MUST: return an error formatted as "required argument %q not provided" with its name
+- WHEN: the Args validator PositionalArgumentCounts installs is still in place
+  MUST: let cobra reject the missing argument first, so the closure's error surfaces only when an extension replaces Args
 INVARIANT:
 - MUST: treat required flags and required positional positions as the exhaustive required-input checks performed inside the invocation closure
 ---
@@ -112,9 +119,9 @@ content:
     text_conversion: parse with strconv.ParseBool and use false when parsing fails
     zero_value: "false"
   "[]string":
-    flag_default: ignore annotation text and use a nil slice
+    flag_default: ignore annotation text and register a nil pflag default, which viper resolves to an empty non-nil slice
     text_conversion: collect remaining positional strings without scalar conversion
-    zero_value: nil flag slice or an empty non-nil slice for an absent variadic argument
+    zero_value: an empty non-nil slice, both for an unset flag as viper returns it and for an absent variadic argument
   time.Duration:
     flag_default: parse nonempty text with time.ParseDuration and use 0 when parsing fails
     text_conversion: parse with time.ParseDuration and use 0 when parsing fails
@@ -147,7 +154,9 @@ type: schema
 format: text
 content: |
   Name: Go parameter name.
-  Type: rendered Go type string.
+  Type: rendered Go type string. Only identifiers, pkg.Name selectors, []T, and *T
+  render as Go source; any other type expression renders as its go/ast node type name
+  (for example "*ast.MapType" or "*ast.Ellipsis"), and an array renders as "[?]T".
   FlagName: derived kebab-case flag name.
   Short: short annotation text, emitted only when nonempty.
   Default: default annotation text, emitted only when nonempty.
@@ -182,6 +191,12 @@ content: |
   Without extension overrides, viper's effective precedence is an explicitly changed
   command flag, the bound environment value, the config-file value, the registered
   flag default produced from the annotation, and finally the type's zero value.
+  Command-line flag text is parsed by pflag, which rejects invalid text with a usage
+  error instead of substituting zero, and splits and accumulates []string values on
+  commas. Environment and config values are converted by the viper getter, not by the
+  ParameterTypes text conversions: base-prefixed and decimal-truncated integers are
+  accepted, unparseable or out-of-range values become zero, unit-less durations are
+  nanoseconds, and []string text is split on whitespace.
   Extension calls such as Set, SetDefault, added config paths, or replacement hooks can
   change the resulting viper state; use that resulting state rather than hiding it.
 ---
@@ -198,6 +213,9 @@ content: |
   An empty default annotation is indistinguishable from an absent default.
   Ignore every scalar conversion error and use the value ParameterTypes catalogues
   for that conversion.
+  For a non-variadic type outside ParameterTypes, pass the text unchanged, or an empty
+  string when absent, as a Go string. No unsupported-type error is returned, so the
+  reflective call panics unless the parameter is a string.
 ---
 design: RequiredFlagPolicy
 type: algorithm
@@ -210,6 +228,8 @@ content: |
   zero. An allocated empty []string is not equal to a nil slice and is not zero.
   A nonzero value supplied by environment, config, or an annotation default satisfies
   the requirement.
+  Because viper returns an empty non-nil slice for an unset []string flag, a required
+  []string flag is never rejected, even when no source supplies it.
 ---
 design: PositionalArgumentCounts
 type: algorithm
