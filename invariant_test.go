@@ -440,3 +440,24 @@ func didPanic(fn func()) (panicked bool) {
 	fn()
 	return false
 }
+
+// TestRegisterNilPanicsWithMessage verifies registry@Register::ERROR: a nil
+// FuncMeta panics with the nil_metadata message from
+// registry@RegistrationPanics rather than a raw nil-pointer dereference.
+func TestRegisterNilPanicsWithMessage(t *testing.T) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("expected panic")
+		}
+		msg, ok := r.(string)
+		if !ok {
+			t.Fatalf("panic value = %#v (%T), want a venom: string message", r, r)
+		}
+		const want = "venom: Register called with a nil *FuncMeta"
+		if msg != want {
+			t.Errorf("panic message = %q, want %q", msg, want)
+		}
+	}()
+	Register(nil)
+}
