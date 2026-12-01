@@ -158,6 +158,115 @@ server-port: 9090
 ```
 <!-- /AI-GENERATED -->
 
+## Settings
+
+Not every piece of configuration is a command flag. A **setting** is a typed,
+dotted key declared in Go; it resolves through the same viper instance as flags,
+plus an optional dynamic source, so an application needs no setting-specific
+environment handling of its own:
+
+```go
+var workerMemory = venom.NewSetting("worker.memory", venom.SettingSpec[int64]{
+	Default: 512 << 20,
+	Desc:    "memory limit per worker, e.g. 512MiB",
+	Parse:   parseBytes, // optional: func(raw any) (int64, error)
+})
+
+var role = venom.NewSetting("role", venom.SettingSpec[string]{
+	Default:  "host",
+	Validate: venom.OneOf("host", "worker"), // optional: func(string) error
+})
+
+func handle() {
+	limit := workerMemory.Get() // lock-free, always the current value
+	_ = limit
+}
+```
+
+Settings resolve in this order:
+
+1. **Environment variable** — `MYAPP_WORKER_MEMORY` (the app prefix, then the key with `.` and `-` turned into `_`)
+2. **Config file** — the dotted key, nested: `worker:` / `  memory: 1GiB`
+3. **Dynamic source** — key `myapp.worker.memory`, when a `venom.Source` is attached
+4. **Default** — `SettingSpec.Default`
+
+Settings are not flags (binding a setting to a flag is not supported yet).
+`Execute` and `Build` load the registry before any command runs, after
+`WithCobra`/`WithViper` extensions, so a value an extension `Set`s in viper is
+used too. A value from the environment or config file that fails `Parse` or
+`Validate` is an error from `Execute`/`Build`. A setting key that equals a flag
+name, has a flag name as a dotted prefix, or maps to the same environment
+variable as a flag is also an error.
+
+Without `Parse`, `string`, `bool`, `int`, `int64`, `float64`, `time.Duration`
+(text with a unit, such as `30s`) and `[]string` (comma-separated text, or a
+list in the config file) convert strictly: bad text is an error, never a silent
+zero. Any other type needs `Parse`.
+
+### Dynamic source
+
+Any type with these two methods can feed settings at runtime:
+
+```go
+type Source interface {
+	Lookup(key string) (value any, ok bool)
+	OnChange(fn func(keys []string)) (cancel func())
+}
+```
+
+```go
+app := venom.New(
+	venom.WithName("myapp"),
+	venom.WithSource(src),         // dynamic layer
+	venom.WithSourcePrefix("myapp"), // default: the app name; "" for bare keys
+	venom.WithLogger(logger),        // default: slog.Default()
+)
+```
+
+Venom calls `Lookup` only when it loads or when the source reports a change,
+then parses, validates and stores the result atomically, so `Get` never touches
+the source. When the source drops a key, the setting falls back to its default.
+A source value that fails `Parse` or `Validate` keeps the last good value and
+logs one warning per key and value. An environment or config-file value pins a
+setting: the source cannot change it. Per-setting `SettingSpec.SourceKey`
+overrides the derived key.
+
+```go
+cancel := role.OnChange(func(old, new string) { log.Printf("role %s -> %s", old, new) })
+defer cancel()
+
+err := venom.DefaultSettings().Check("role", "bogus") // validate before writing to the source
+for _, s := range venom.DefaultSettings().List() {     // key, env name, type, default, value, layer
+	fmt.Println(s.Key, s.Env, s.Value, s.Layer)
+}
+```
+
+`OnChange` fires only when the resolved value changes, after `Get` returns the
+new value. Callbacks run one at a time, in order, and may call `Get`, `Check`
+and `List`.
+
+### Without a command
+
+A library embedded in a host process declares settings the same way. `Get`
+returns the default until something loads the registry; a host that runs no
+venom command loads it directly:
+
+```go
+err := venom.LoadSettings(venom.WithName("myapp"), venom.WithSource(src))
+```
+
+`NewSetting` and `LoadSettings` use the package default registry. For tests or
+several independent configurations, create one with `venom.NewSettings()`,
+declare on it with `venom.DefineSetting(reg, key, spec)`, and pass it to an App
+with `venom.WithSettings(reg)` or load it with `reg.Load(opts...)`.
+`reg.Detach()` drops the source.
+
+### Empty environment variables
+
+Like viper, venom treats an empty environment variable as unset, so the next
+layer supplies the value. `venom.WithAllowEmptyEnv(true)` makes an empty
+variable count as set, for flags and settings alike.
+
 ## Positional arguments
 
 Parameters annotated with `@arg` become positional arguments instead of flags:
@@ -325,12 +434,13 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
 
 ## Documentation
 
-- [Yass specification](root.yass.yaml) — implementation-aligned behavioral specification
+- [Yass specification](root.yass.yaml) — implementation-aligned behavioral specification; settings in [`settings.yass.yaml`](settings.yass.yaml)
 - Examples in [`example/`](example/):
   - [`basic/`](example/basic/) — flags, positional args, and the simplest `venom.Execute` entry point
   - [`subcommands/`](example/subcommands/) — underscore-named functions producing a command hierarchy (`serve_http` → `serve http`, `db_migrate` → `db migrate`)
   - [`extensions/`](example/extensions/) — `WithCobra` and `WithViper` hooks for hand-rolled subcommands and viper customisation
   - [`build/`](example/build/) — `App.Build` escape hatch for owning dispatch, composing with hand-rolled commands, or replacing fang
+  - [`settings/`](example/settings/) — settings that are not flags, a dynamic source, `OnChange`, and a `config` command built on `List`
 
 <!-- AI-GENERATED -->
 ## Troubleshooting

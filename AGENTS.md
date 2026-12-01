@@ -13,19 +13,20 @@ reporting, troubleshooting).
   path, flag, env var, config key), `registry.go` (`Register`, called by
   generated `init()`; panics on positional-arg invariant violations),
   `extension.go` (`WithCobra`/`WithViper`), `version.go`, `types.go`
-  (`FuncMeta`, `ExitCoder`).
+  (`FuncMeta`, `ExitCoder`), `settings*.go` (non-flag settings, the
+  `Source` dynamic layer, their options; spec `settings.yass.yaml`).
 - `gen/` — code generator: finds `venom.Execute()` and `App.Build()` calls,
   parses the comment annotations, writes `venom_gen.go`. Golden test in
   `gen/testdata/simple/` (`input.go` → `expected_gen.go`); there is no
   `-update` flag, so edit the expected file by hand.
 - `cmd/venom/` — the `venom` binary; `venom generate [dir]` wraps
   `gen.Generate`.
-- `example/` — four runnable programs (`basic/`, `subcommands/`,
-  `extensions/`, `build/`; README "Documentation" describes them), each with
+- `example/` — five runnable programs (`basic/`, `subcommands/`,
+  `extensions/`, `build/`, `settings/`; README "Documentation" describes them), each with
   its `venom_gen.go` committed.
 - `root.yass.yaml`, `runtime.yass.yaml`, `naming.yass.yaml`,
   `parameters.yass.yaml`, `generation.yass.yaml`, `registry.yass.yaml`,
-  `cli.yass.yaml` — Yass v1 behavioral specs aligned with the implementation;
+  `cli.yass.yaml`, `settings.yass.yaml` — Yass v1 behavioral specs aligned with the implementation;
   `root.yass.yaml` is the entry point and the specs are the source of truth for
   intended behavior.
 - `script/` — scripts-to-rule-them-all: `script/.harness` and the phase

@@ -47,6 +47,9 @@ ERROR:
   MUST: print that error once to standard error
 - WHEN: fang dispatch returns an error
   MUST: print that error to standard error again, after fang's own error handler has already rendered it
+- WHEN: loading the settings registry returns an error
+  MUST: print that error once to standard error and exit with the code ExitCodePolicy selects
+  SEE: settings@AppSettings
 - WHEN: a supplied value is not a function
   MUST: panic rather than print or exit
   CONFORMS: registry@MetadataLookup::ERROR
@@ -75,6 +78,9 @@ RETURN:
 ERROR:
 - WHEN: metadata resolution, viper setup, or an extension returns an error
   MUST: return a nil cobra root, a nil viper instance, and that error
+- WHEN: loading the settings registry returns an error
+  MUST: return a nil cobra root, a nil viper instance, and that error
+  SEE: settings@AppSettings
 - WHEN: a supplied value is not a function
   MUST: panic rather than return an error
   CONFORMS: registry@MetadataLookup::ERROR
@@ -222,6 +228,8 @@ content: |
      values, then return nil. Preparation only installs the hook; binding happens
      when cobra runs it during dispatch, after extensions have been applied.
   6. Apply extensions in declaration order, aborting on the first callback error.
+     Then load the App's settings registry with the App configuration and this viper
+     instance, aborting on its error.
   7. Return the root, viper instance, and resolved version.
   On every error path, return nil artifacts and an empty version to the caller of the
   preparation helper.
@@ -232,6 +240,8 @@ content: |
   When envPrefix is empty, derive it by replacing hyphens in appName with underscores
   and uppercasing the result. Set that prefix, enable AutomaticEnv, and install an
   environment-key replacer that changes hyphens to underscores.
+  Pass the WithAllowEmptyEnv value, false unless that option is given, to viper's
+  AllowEmptyEnv.
   When configName is empty, use "." followed by appName.
   When configPaths has length zero, use [".", "$HOME"] in that order; otherwise use
   the supplied paths in their existing order. Add each path to viper.

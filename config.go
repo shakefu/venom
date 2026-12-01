@@ -16,6 +16,7 @@ type appConfig struct {
 	configPaths []string
 	configName  string
 	extensions  []extension
+	settings    settingsConfig // settings options; see settings_options.go
 }
 
 // setupViper configures the given viper instance with the env prefix, config
@@ -31,6 +32,7 @@ func setupViper(cfg *appConfig, v *viper.Viper) error {
 	v.SetEnvPrefix(prefix)
 
 	v.AutomaticEnv()
+	v.AllowEmptyEnv(cfg.settings.allowEmptyEnv)
 
 	// Replace hyphens with underscores so kebab-case flags match SCREAMING_SNAKE env vars.
 	v.SetEnvKeyReplacer(strings.NewReplacer("-", "_"))

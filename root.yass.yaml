@@ -38,6 +38,22 @@ RETURN:
   SEE: runtime@Version
 - MUST: provide the standalone venom generator command
   SEE: cli@VenomCli
+- MUST: declare typed settings that are not flags on a Settings registry
+  SEE: settings@DefineSetting
+- MUST: read the current value of a setting without locking
+  SEE: settings@Setting.Get
+- MUST: notify per-setting subscribers when a resolved value changes
+  SEE: settings@Setting.OnChange
+- MUST: check a candidate value for a setting without applying it
+  SEE: settings@Settings.Check
+- MUST: list declared settings with their names, values and supplying layers
+  SEE: settings@Settings.List
+- MUST: load a settings registry without running a command
+  SEE: settings@Settings.Load
+- MUST: detach a registry from its dynamic source
+  SEE: settings@Settings.Detach
+- MUST: load the App's settings registry during preparation
+  SEE: settings@AppSettings
 SIDE-EFFECT:
 - WHEN: code generation is requested for a directory
   MUST: produce venom_gen.go registrations for discovered Execute and Build functions
@@ -55,5 +71,9 @@ INVARIANT:
   SEE: parameters@RequiredValidation
 - MUST: support developer-supplied cobra and viper extension callbacks
   SEE: runtime@Extensions
+- MUST: accept an optional dynamic configuration source through the Source interface
+  SEE: settings@Source
+- MUST: re-resolve settings when the dynamic source reports changed keys
+  SEE: settings@SourceUpdate
 - MUST: select process exit codes through the common error policy
   SEE: runtime@CommandCompletion
