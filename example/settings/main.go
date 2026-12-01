@@ -8,7 +8,8 @@
 //
 //	go run . config
 //	SETTINGS_EXAMPLE_WORKER_MEMORY=2GiB go run . config
-//	SETTINGS_EXAMPLE_ROLE=nope go run . config   # startup error
+//	SETTINGS_EXAMPLE_API_TOKEN=hunter2 go run . config   # shown as ****
+//	SETTINGS_EXAMPLE_ROLE=nope go run . run   # error when the command runs
 package main
 
 import (
@@ -41,6 +42,12 @@ var (
 		Default: 10 * time.Second,
 		Desc:    "how often to poll",
 	})
+	// Secret values are redacted in List (and so in the config command),
+	// in warnings and in load errors; Get returns the real value.
+	apiToken = venom.NewSetting("api.token", venom.SettingSpec[string]{
+		Desc:   "token for the upstream API",
+		Secret: true,
+	})
 )
 
 // @cmd show every setting, its value and where it came from
@@ -62,7 +69,7 @@ func run(ctx context.Context) error {
 	// this one is driven by hand to show a live update and a rejected value.
 	demo.set("settings-example.role", "worker")
 	demo.set("settings-example.role", "bogus") // logged once, ignored
-	fmt.Printf("role=%s memory=%d poll=%s\n", role.Get(), workerMemory.Get(), pollInterval.Get())
+	fmt.Printf("role=%s memory=%d poll=%s token set=%t\n", role.Get(), workerMemory.Get(), pollInterval.Get(), apiToken.Get() != "")
 	return nil
 }
 

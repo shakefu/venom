@@ -52,6 +52,10 @@ RETURN:
   SEE: settings@Settings.Load
 - MUST: detach a registry from its dynamic source
   SEE: settings@Settings.Detach
+- MUST: report whether a registry has been loaded
+  SEE: settings@Settings.Loaded
+- MUST: load a registry only when nothing has loaded it
+  SEE: settings@Settings.EnsureLoaded
 - MUST: load the App's settings registry during preparation
   SEE: settings@AppSettings
 SIDE-EFFECT:

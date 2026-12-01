@@ -98,6 +98,7 @@ SIDE-EFFECT:
   MUST-NOT: call the callback
 - MUST: deliver callbacks from one registry in resolution order, one at a time
 INVARIANT:
+- MUST-NOT: redact values passed to callbacks, because Secret affects reporting only
 - MUST-NOT: hold the registry's resolution lock while a callback runs, so a callback may call Get, Check, List or Info
 ---
 spec: Settings.Check
@@ -114,6 +115,9 @@ ERROR:
   MUST: return that error, wrapped with the setting key
 - WHEN: Validate rejects the converted value
   MUST: return that error, wrapped with the setting key
+- WHEN: the setting is secret and the value is rejected
+  MUST: redact the value's text in the returned error
+  USES: SecretRedaction
 INVARIANT:
 - MUST-NOT: change any resolved value, warning state, or callback
 ---
@@ -138,6 +142,9 @@ ERROR:
   MUST: return that error
 - WHEN: an environment or config-file value fails conversion or validation
   MUST: return an error naming the setting key, the layer and the cause, joining one such error per failing setting
+- WHEN: a secret setting's environment or config-file value fails conversion or validation
+  MUST: replace every occurrence of the raw value's text in the cause with the redaction marker
+  USES: SecretRedaction
 - WHEN: Load returns an error
   MUST-NOT: change any resolved value or the attached source
 SIDE-EFFECT:
@@ -166,6 +173,9 @@ ERROR:
   MUST: keep the last good value and its layer
 - WHEN: the source value fails conversion or validation and that key has not already warned for an equal value since it last resolved cleanly
   MUST: log one record at slog.LevelWarn through the configured logger with the setting key, source key, value and error
+- WHEN: a secret setting's source value is rejected
+  MUST: redact the value and the error text in the warning
+  USES: SecretRedaction
 - MUST-NOT: panic or substitute a zero value for a rejected source value
 SIDE-EFFECT:
 - WHEN: the source no longer has the key
@@ -193,6 +203,32 @@ RETURN:
   MUST: return nil
 INVARIANT:
 - MUST: be safe for concurrent use with loads and source updates
+---
+spec: Settings.Loaded
+RETURN:
+- MUST: provide Settings.Loaded() bool
+- WHEN: a Load, LoadSettings or EnsureLoaded call has returned nil on the registry
+  MUST: return true
+- WHEN: an App preparation loaded the registry, including one whose value error it deferred
+  MUST: return true
+- WHEN: no load has applied, because none ran or each one failed as a direct call or on a name collision
+  MUST: return false
+INVARIANT:
+- MUST-NOT: return false again after it has returned true, including after Detach or a later failed load
+- MUST: be safe for concurrent use with loads and source updates
+---
+spec: Settings.EnsureLoaded
+INPUT:
+- MUST: provide Settings.EnsureLoaded(opts ...Option) error and the package-level EnsureSettingsLoaded(opts ...Option) error for the default registry
+RETURN:
+- WHEN: the registry is already loaded
+  MUST: return nil without loading, leaving the existing configuration and source in place
+- WHEN: the registry is not loaded
+  MUST: load it as Settings.Load does with the supplied options and return its result
+  SEE: Settings.Load
+INVARIANT:
+- MUST: serialize the loaded check and the load with every other load on the registry, so a concurrent App preparation or Load cannot slip between them
+- MUST-NOT: deliver OnChange callbacks while holding that serialization, so a callback may itself call Load or EnsureLoaded
 ---
 spec: Settings.Detach
 SIDE-EFFECT:
@@ -255,6 +291,9 @@ content:
   SourceKey:
     meaning: source key used for this setting instead of the derived one
     when_zero: derive the source key by SettingNaming
+  Secret:
+    meaning: redact the value in reports, warnings and load errors while Get still returns it
+    when_zero: values are reported as they are
   Namespace:
     meaning: fixed namespace that makes every derived name independent of the loading App, the way a library declares its settings
     when_zero: app-relative names derived from the loading App
@@ -375,8 +414,9 @@ content: |
   SourceKey: the source key derived at the last load.
   Type: the Go type of T as reflect formats it.
   Desc: the declared description.
-  Default: the declared default as a T stored in an any.
-  Value: the current resolved value as a T stored in an any.
+  Default: the declared default as a T stored in an any, redacted for a secret setting.
+  Value: the current resolved value as a T stored in an any, redacted for a secret setting.
+  Secret: whether the setting is secret.
   Layer: one of default, source, config, env or viper.
 ---
 design: SettingPanics
@@ -425,6 +465,18 @@ content:
   man:
     origin: fang man-page command
 ---
+design: SecretRedaction
+type: algorithm
+content: |
+  The redaction marker is the four-character string ****.
+  A value is redacted by replacing it with the marker as a string, unless it is the
+  zero value of its type or an empty string, slice or map, which is reported as it is so
+  an unset secret stays visible.
+  Text is redacted by replacing every occurrence of fmt.Sprint of the raw value with the
+  marker, when that text is nonempty. Redacted errors keep their message shape and
+  do not unwrap to the original error.
+  Get and OnChange see real values.
+---
 design: SettingsDecisions
 type: constraint
 content: |
@@ -457,5 +509,8 @@ content: |
   for the same reason, because its artifacts are usually dispatched, and Settings.Err
   gives embedders that never dispatch the same error. Name collisions are declaration
   bugs and still fail preparation. Load and LoadSettings return every error directly.
+  EnsureLoaded is provided alongside Loaded because a bare boolean leaves a window
+  between the check and the load in which a host App could load first and then be
+  overwritten; EnsureLoaded holds the registry's load lock across both.
   The source is attached through WithSource on New, Load or LoadSettings rather than
   through Build's return values, so extensions, Execute and Build share one wiring point.

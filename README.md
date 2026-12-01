@@ -290,6 +290,27 @@ declare on it with `venom.DefineSetting(reg, key, spec)`, and pass it to an App
 with `venom.WithSettings(reg)` or load it with `reg.Load(opts...)`.
 `reg.Detach()` drops the source.
 
+### Secrets
+
+`SettingSpec.Secret: true` redacts the value as `****` in `List`/`Info`, in the
+rejected-source-value warning, and in load and `Check` errors. An empty or zero
+value is shown as it is, so an unset secret is still visible. `Get` and
+`OnChange` see the real value.
+
+### Loading once from a library
+
+`Loaded()` reports whether a load has applied to a registry: a successful
+`Load`/`LoadSettings`/`EnsureLoaded`, or an App's `Execute`/`Build` (even one that
+deferred a bad value). It never turns false again, not even after `Detach`. A
+library that may or may not run under a venom App uses one entry point:
+
+```go
+err := venom.EnsureSettingsLoaded(venom.WithName("foo")) // no-op if the host already loaded
+```
+
+`EnsureLoaded` holds the registry's load lock across the check and the load, so
+a host App's load cannot slip in between and then be overwritten.
+
 ### Empty environment variables
 
 Like viper, venom treats an empty environment variable as unset, so the next

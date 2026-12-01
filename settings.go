@@ -67,6 +67,9 @@ type SettingSpec[T any] struct {
 	// FOO_WORKER_MEMORY, source key "foo.worker.memory" and config-file key
 	// "foo.worker.memory" under every App. Empty means app-relative names.
 	Namespace string
+	// Secret redacts the value in List, Info, the rejected-source-value
+	// warning and load and Check errors. Get and OnChange see the real value.
+	Secret bool
 }
 
 // SettingInfo describes one declared setting. See settings@SettingInfoFields.
@@ -80,6 +83,7 @@ type SettingInfo struct {
 	Default   any
 	Value     any
 	Layer     Layer
+	Secret    bool
 }
 
 // Settings is a registry of declared settings and the state that resolves
@@ -87,6 +91,7 @@ type SettingInfo struct {
 // registry backs NewSetting and LoadSettings.
 type Settings struct {
 	mu        sync.Mutex
+	loadMu    sync.Mutex // serializes loads; see EnsureLoaded
 	entries   map[string]settingEntry
 	bySource  map[string][]settingEntry
 	envPrefix string
@@ -168,6 +173,7 @@ func DefineSetting[T any](s *Settings, key string, spec SettingSpec[T]) *Setting
 			srcOverride: spec.SourceKey,
 			envSuffix:   settingEnvSuffix(key),
 			namespaced:  spec.Namespace != "",
+			secret:      spec.Secret,
 		},
 		reg:      s,
 		def:      spec.Default,
@@ -214,6 +220,44 @@ func DefineSetting[T any](s *Settings, key string, spec SettingSpec[T]) *Setting
 // the WithSource source if any, and resolves every setting. On error no
 // value and no source changes. See settings@Settings.Load.
 func (s *Settings) Load(opts ...Option) error {
+	s.loadMu.Lock()
+	err := s.loadOpts(opts)
+	s.loadMu.Unlock()
+	s.drain()
+	return err
+}
+
+// EnsureLoaded loads the registry as Load does unless it is already loaded,
+// in which case it returns nil and leaves the existing configuration and
+// source alone. The check and the load are one step with respect to other
+// loads, so a library can call it whether or not its host's App loads the
+// registry. See settings@Settings.EnsureLoaded.
+func (s *Settings) EnsureLoaded(opts ...Option) error {
+	s.loadMu.Lock()
+	var err error
+	if !s.Loaded() {
+		err = s.loadOpts(opts)
+	}
+	s.loadMu.Unlock()
+	s.drain()
+	return err
+}
+
+// EnsureSettingsLoaded is EnsureLoaded on DefaultSettings.
+func EnsureSettingsLoaded(opts ...Option) error { return defaultSettings.EnsureLoaded(opts...) }
+
+// Loaded reports whether a load has applied to the registry: a Load,
+// LoadSettings or EnsureLoaded that returned nil, or an App's preparation,
+// including one that deferred a bad value. It never reverts to false, not
+// even after Detach or a later failed load. See settings@Settings.Loaded.
+func (s *Settings) Loaded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loaded
+}
+
+// loadOpts runs a direct load; the caller holds loadMu and calls drain.
+func (s *Settings) loadOpts(opts []Option) error {
 	cfg := defaultConfig()
 	for _, opt := range opts {
 		opt(&cfg)
@@ -221,6 +265,18 @@ func (s *Settings) Load(opts ...Option) error {
 	err := s.loadWith(&cfg)
 	s.setErr(err)
 	return err
+}
+
+// drain delivers OnChange callbacks a load queued while holding loadMu.
+func (s *Settings) drain() {
+	s.mu.Lock()
+	s.unlockAndNotify(nil)
+}
+
+// queueAndUnlock queues pending callbacks for a later drain and releases mu.
+func (s *Settings) queueAndUnlock(pending []func()) {
+	s.queue = append(s.queue, pending...)
+	s.mu.Unlock()
 }
 
 func (s *Settings) loadWith(cfg *appConfig) error {
@@ -287,7 +343,7 @@ func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
 		}
 		conv, err := e.convert(raw)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("venom: setting %q from %s: %w", key, layer, err))
+			errs = append(errs, fmt.Errorf("venom: setting %q from %s: %w", key, layer, e.base().redactErr(raw, err)))
 			continue
 		}
 		statics[key] = &staticVal{value: conv, layer: layer}
@@ -345,7 +401,7 @@ func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
 			}
 		}
 	}
-	s.unlockAndNotify(pending)
+	s.queueAndUnlock(pending)
 	return nil
 }
 
@@ -429,7 +485,7 @@ func (s *Settings) warnLocked(b *settingBase, raw any, err error) {
 		logger = slog.Default()
 	}
 	logger.Warn("venom: rejected source value; keeping last good value",
-		"setting", b.key, "source_key", b.sourceKey, "value", raw, "error", err)
+		"setting", b.key, "source_key", b.sourceKey, "value", b.redact(raw), "error", b.redactErr(raw, err))
 }
 
 // unlockAndNotify releases s.mu and delivers pending OnChange callbacks in
@@ -498,7 +554,7 @@ func (s *Settings) Check(key string, value any) error {
 		return fmt.Errorf("%w %q", ErrUnknownSetting, key)
 	}
 	if _, err := e.convert(value); err != nil {
-		return fmt.Errorf("venom: setting %q: %w", e.base().key, err)
+		return fmt.Errorf("venom: setting %q: %w", e.base().key, e.base().redactErr(value, err))
 	}
 	return nil
 }
@@ -600,12 +656,53 @@ type settingBase struct {
 	envSuffix   string
 
 	namespaced bool
+	secret     bool
 
 	envName   string
 	sourceKey string
 	static    *staticVal
 	warned    map[string]struct{}
 }
+
+// redactionMarker replaces a secret value; see settings@SecretRedaction.
+const redactionMarker = "****"
+
+// redact implements value redaction of settings@SecretRedaction.
+func (b *settingBase) redact(v any) any {
+	if !b.secret || v == nil {
+		return v
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Map, reflect.String:
+		if rv.Len() == 0 {
+			return v
+		}
+	default:
+		if rv.IsZero() {
+			return v
+		}
+	}
+	return redactionMarker
+}
+
+// redactErr implements text redaction of settings@SecretRedaction.
+func (b *settingBase) redactErr(raw any, err error) error {
+	if !b.secret || err == nil {
+		return err
+	}
+	text := fmt.Sprint(raw)
+	if text == "" {
+		return err
+	}
+	return redactedError(strings.ReplaceAll(err.Error(), text, redactionMarker))
+}
+
+// redactedError is an error message with secret text removed; it does not
+// unwrap to the original error.
+type redactedError string
+
+func (e redactedError) Error() string { return string(e) }
 
 // envNameFor implements the environment name of settings@SettingNaming.
 func (b *settingBase) envNameFor(prefix string) string {
@@ -680,7 +777,7 @@ func (st *Setting[T]) Key() string { return st.key }
 // applying it.
 func (st *Setting[T]) Check(value any) error {
 	if _, err := st.convertT(value); err != nil {
-		return fmt.Errorf("venom: setting %q: %w", st.key, err)
+		return fmt.Errorf("venom: setting %q: %w", st.key, st.redactErr(value, err))
 	}
 	return nil
 }
@@ -777,8 +874,9 @@ func (st *Setting[T]) info() SettingInfo {
 		SourceKey: st.sourceKey,
 		Type:      st.typeName,
 		Desc:      st.desc,
-		Default:   st.def,
-		Value:     cur.value,
+		Default:   st.redact(st.def),
+		Value:     st.redact(cur.value),
 		Layer:     cur.layer,
+		Secret:    st.secret,
 	}
 }
