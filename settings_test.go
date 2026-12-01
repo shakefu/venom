@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -570,7 +571,7 @@ func TestSettingFlagCollision(t *testing.T) {
 	cases := []struct{ key, want string }{
 		{"port", `setting "port" collides with flag "port"`},
 		{"port.max", `setting "port.max" collides with flag "port"`},
-		{"worker.memory", `setting "worker.memory" and flag "worker-memory" share environment suffix "WORKER_MEMORY"`},
+		{"worker.memory", `setting "worker.memory" and flag "worker-memory" share environment variable "MYAPP_WORKER_MEMORY"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key, func(t *testing.T) {
@@ -630,13 +631,184 @@ func TestAppBuildLoadsSettings(t *testing.T) {
 		t.Errorf("extra.flag = %v (%s), want true from viper override", extra.Get(), extra.Info().Layer)
 	}
 
-	// A bad env value fails Build with nil artifacts.
-	reg2 := NewSettings()
-	DefineSetting(reg2, "count", SettingSpec[int]{})
+}
+
+var settingsRunCalled atomic.Bool
+
+func settingsRunCmd(ctx context.Context) error {
+	settingsRunCalled.Store(true)
+	return nil
+}
+
+// TestAppDefersSettingsLoadError verifies settings@AppSettings: a bad env
+// value does not fail Build, help, version or completion; it fails a command
+// when it runs, and Settings.Err reports it.
+func TestAppDefersSettingsLoadError(t *testing.T) {
+	Register(&FuncMeta{FullName: funcName(settingsRunCmd), CommandPath: []string{"settings-run"}})
+	reg := NewSettings()
+	DefineSetting(reg, "count", SettingSpec[int]{})
 	t.Setenv("MY_APP_COUNT", "many")
-	root, v, err := New(WithName("my-app"), WithConfigPaths(t.TempDir()), WithSettings(reg2)).Build()
-	if err == nil || !strings.Contains(err.Error(), `"count" from env`) || root != nil || v != nil {
-		t.Fatalf("Build = %v, %v, %v; want bad env error for count", root, v, err)
+	app := New(WithName("my-app"), WithVersion("1.2.3"), WithConfigPaths(t.TempDir()), WithSettings(reg))
+
+	run := func(args ...string) error {
+		root, _, err := app.Build(settingsRunCmd)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		root.SetOut(io.Discard)
+		root.SetErr(io.Discard)
+		root.SetArgs(args)
+		return root.Execute()
+	}
+	for _, args := range [][]string{
+		{"--help"}, {"settings-run", "--help"}, {"--version"}, {"help"},
+		{"completion", "bash"}, {"__complete", ""}, {"__completeNoDesc", "set"}, {},
+	} {
+		if err := run(args...); err != nil {
+			t.Errorf("%v: %v, want no settings error", args, err)
+		}
+	}
+	if err := reg.Err(); err == nil || !strings.Contains(err.Error(), `"count" from env`) {
+		t.Errorf("Err() = %v, want deferred env error", err)
+	}
+	settingsRunCalled.Store(false)
+	err := run("settings-run")
+	if err == nil || !strings.Contains(err.Error(), `"count" from env`) {
+		t.Fatalf("settings-run: %v, want deferred env error", err)
+	}
+	if settingsRunCalled.Load() {
+		t.Error("command ran despite the settings error")
+	}
+
+	t.Setenv("MY_APP_COUNT", "3")
+	if err := run("settings-run"); err != nil || !settingsRunCalled.Load() {
+		t.Fatalf("settings-run with good env: %v, ran=%v", err, settingsRunCalled.Load())
+	}
+	if reg.Err() != nil {
+		t.Errorf("Err() = %v after a good load", reg.Err())
+	}
+}
+
+// TestSettingNamespaceFixedNames verifies settings@SettingNaming: a
+// namespaced setting has the same names under every App, including one
+// named after the namespace.
+func TestSettingNamespaceFixedNames(t *testing.T) {
+	reg := NewSettings()
+	mem := DefineSetting(reg, "worker.memory", SettingSpec[int64]{Namespace: "foo", Default: 1})
+	if mem.Key() != "foo.worker.memory" {
+		t.Fatalf("Key = %q", mem.Key())
+	}
+	loads := [][]Option{
+		{WithName("bar")},
+		{WithName("baz"), WithEnvPrefix("CUSTOM"), WithSourcePrefix("elsewhere")},
+		{WithName("foo")},
+		{WithName("foo"), WithSourcePrefix("")},
+	}
+	for _, o := range loads {
+		src := newFakeSource()
+		src.vals["foo.worker.memory"] = json.Number("7")
+		if err := reg.Load(append(append(o, noConfig(t)...), WithSource(src))...); err != nil {
+			t.Fatal(err)
+		}
+		info := mem.Info()
+		if info.Env != "FOO_WORKER_MEMORY" || info.SourceKey != "foo.worker.memory" || info.ConfigKey != "foo.worker.memory" {
+			t.Errorf("%d options: info = %+v", len(o), info)
+		}
+		if mem.Get() != 7 || info.Layer != LayerSource {
+			t.Errorf("Get = %d (%s), want 7 from source", mem.Get(), info.Layer)
+		}
+	}
+
+	t.Setenv("FOO_WORKER_MEMORY", "9")
+	if err := reg.Load(append([]Option{WithName("bar")}, noConfig(t)...)...); err != nil {
+		t.Fatal(err)
+	}
+	if mem.Get() != 9 {
+		t.Errorf("env Get = %d, want 9", mem.Get())
+	}
+	os.Unsetenv("FOO_WORKER_MEMORY")
+	if err := reg.Load(append([]Option{WithName("bar")}, writeConfig(t, "foo:\n  worker:\n    memory: 11\n")...)...); err != nil {
+		t.Fatal(err)
+	}
+	if mem.Get() != 11 || mem.Info().Layer != LayerConfig {
+		t.Errorf("config Get = %d (%s), want 11 from config", mem.Get(), mem.Info().Layer)
+	}
+	if err := reg.Check("foo.worker.memory", "12"); err != nil {
+		t.Errorf("Check(full key) = %v", err)
+	}
+	if err := reg.Check("worker.memory", "12"); !errors.Is(err, ErrUnknownSetting) {
+		t.Errorf("Check(bare key) = %v, want ErrUnknownSetting", err)
+	}
+	if l := reg.List(); len(l) != 1 || l[0].Key != "foo.worker.memory" {
+		t.Errorf("List = %+v", l)
+	}
+}
+
+// TestSettingNamespaceCollisions verifies the combined collision rules of
+// settings@DefineSetting and settings@Settings.Load.
+func TestSettingNamespaceCollisions(t *testing.T) {
+	// App-relative and namespaced settings collide only under an App whose
+	// name makes their names equal.
+	reg := NewSettings()
+	DefineSetting(reg, "worker.memory", SettingSpec[int]{})
+	DefineSetting(reg, "worker.memory", SettingSpec[int]{Namespace: "foo"})
+	if err := reg.Load(append([]Option{WithName("bar")}, noConfig(t)...)...); err != nil {
+		t.Fatalf("under bar: %v", err)
+	}
+	err := reg.Load(append([]Option{WithName("foo")}, noConfig(t)...)...)
+	want := `venom: settings "foo.worker.memory" and "worker.memory" share environment variable "FOO_WORKER_MEMORY"`
+	if err == nil || err.Error() != want {
+		t.Fatalf("under foo: %v, want %q", err, want)
+	}
+	if reg.Err() == nil {
+		t.Error("Err() did not record the collision")
+	}
+	// Under Build the collision fails preparation.
+	if _, _, err := New(WithName("foo"), WithConfigPaths(t.TempDir()), WithSettings(reg)).Build(); err == nil || err.Error() != want {
+		t.Fatalf("Build under foo: %v", err)
+	}
+
+	// Source keys alone can collide too.
+	reg = NewSettings()
+	DefineSetting(reg, "x", SettingSpec[int]{})
+	DefineSetting(reg, "y", SettingSpec[int]{SourceKey: "x"})
+	if err := reg.Load(append([]Option{WithName("app"), WithSourcePrefix("")}, noConfig(t)...)...); err == nil ||
+		err.Error() != `venom: settings "x" and "y" share source key "x"` {
+		t.Fatalf("source collision: %v", err)
+	}
+
+	panics := []struct {
+		name string
+		fn   func(r *Settings)
+		want string
+	}{
+		{"invalid namespace", func(r *Settings) { DefineSetting(r, "a", SettingSpec[int]{Namespace: "Foo"}) }, `invalid namespace "Foo"`},
+		{"full key duplicate", func(r *Settings) {
+			DefineSetting(r, "foo.a", SettingSpec[int]{})
+			DefineSetting(r, "a", SettingSpec[int]{Namespace: "foo"})
+		}, `setting "foo.a" already declared`},
+		{"namespaced env", func(r *Settings) {
+			DefineSetting(r, "x.y", SettingSpec[int]{Namespace: "lib"})
+			DefineSetting(r, "x-y", SettingSpec[int]{Namespace: "lib"})
+		}, `share environment suffix "LIB_X_Y"`},
+		{"fixed source", func(r *Settings) {
+			DefineSetting(r, "a", SettingSpec[int]{Namespace: "lib", SourceKey: "k"})
+			DefineSetting(r, "b", SettingSpec[int]{SourceKey: "k"})
+		}, `share source key "k"`},
+		{"namespace source", func(r *Settings) {
+			DefineSetting(r, "a", SettingSpec[int]{Namespace: "lib"})
+			DefineSetting(r, "b", SettingSpec[int]{SourceKey: "lib.a"})
+		}, `share source key "lib.a"`},
+	}
+	for _, tc := range panics {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r == nil || !strings.Contains(fmt.Sprint(r), tc.want) {
+					t.Errorf("panic %v, want %q", r, tc.want)
+				}
+			}()
+			tc.fn(NewSettings())
+		})
 	}
 }
 
