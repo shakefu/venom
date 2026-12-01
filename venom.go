@@ -155,16 +155,18 @@ func (a *App) prepare(fns []interface{}) (*cobra.Command, *viper.Viper, string, 
 
 	// Bind viper to the executing command's flags just before each run.
 	cfg := a.cfg // capture for closure
+	// settingsErr is set below; see settings@AppSettings.
+	var settingsErr error
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		bindCommandFlags(&cfg, v, cmd, metas)
-		return nil
+		return settingsRunError(cmd, settingsErr)
 	}
 
 	if err := applyExtensions(a.cfg.extensions, root, v); err != nil {
 		return nil, nil, "", err
 	}
 
-	if err := loadAppSettings(&a.cfg, v, metas); err != nil {
+	if settingsErr, err = loadAppSettings(&a.cfg, v, metas); err != nil {
 		return nil, nil, "", err
 	}
 

@@ -194,9 +194,13 @@ Settings are not flags (binding a setting to a flag is not supported yet).
 `Execute` and `Build` load the registry before any command runs, after
 `WithCobra`/`WithViper` extensions, so a value an extension `Set`s in viper is
 used too. A value from the environment or config file that fails `Parse` or
-`Validate` is an error from `Execute`/`Build`. A setting key that equals a flag
-name, has a flag name as a dotted prefix, or maps to the same environment
-variable as a flag is also an error.
+`Validate` fails the command when it runs, before the command function is
+called; `--help`, `--version`, `help`, `completion` and `man` still work, and
+`Build` still returns its artifacts (`Settings.Err()` reports the error to an
+embedder that never dispatches). Name collisions fail `Execute`/`Build`
+outright: a setting key that equals a flag name or has one as a dotted prefix,
+or two settings, or a setting and a flag, that map to the same environment
+variable or source key under the app.
 
 Without `Parse`, `string`, `bool`, `int`, `int64`, `float64`, `time.Duration`
 (text with a unit, such as `30s`) and `[]string` (comma-separated text, or a
@@ -245,11 +249,36 @@ for _, s := range venom.DefaultSettings().List() {     // key, env name, type, d
 new value. Callbacks run one at a time, in order, and may call `Get`, `Check`
 and `List`.
 
-### Without a command
+### Settings in a library
 
-A library embedded in a host process declares settings the same way. `Get`
-returns the default until something loads the registry; a host that runs no
-venom command loads it directly:
+An application's own settings take their names from the app (`MYAPP_…`,
+`myapp.…`). A library must not: it may be embedded in any host. A library
+declares every setting in a fixed **namespace**, and its names are then the same
+under every app, `WithEnvPrefix` and `WithSourcePrefix`, and in the library's own
+CLI:
+
+```go
+// in library foo
+var workerMemory = venom.NewSetting("worker.memory", venom.SettingSpec[int64]{
+	Namespace: "foo",
+	Default:   512 << 20,
+})
+```
+
+| | Name |
+|---|---|
+| Full key (`Key()`, `Check`, `List`) | `foo.worker.memory` |
+| Environment variable | `FOO_WORKER_MEMORY` |
+| Config-file key | `foo.worker.memory` (`foo:` / `  worker:` / `    memory: 1GiB`) |
+| Source key | `foo.worker.memory` |
+
+A host app named `foo` still reads `FOO_WORKER_MEMORY`, not `FOO_FOO_…`. If
+an app's own setting resolves to the same environment variable or source key as
+a library's, loading fails with a collision error.
+
+`Get` returns the default until something loads the registry. A host that runs
+no venom command loads it directly; `LoadSettings` and `Load` return every
+error, including bad values:
 
 ```go
 err := venom.LoadSettings(venom.WithName("myapp"), venom.WithSource(src))

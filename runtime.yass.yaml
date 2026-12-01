@@ -47,7 +47,7 @@ ERROR:
   MUST: print that error once to standard error
 - WHEN: fang dispatch returns an error
   MUST: print that error to standard error again, after fang's own error handler has already rendered it
-- WHEN: loading the settings registry returns an error
+- WHEN: settings collide with flags or with each other under the App's naming
   MUST: print that error once to standard error and exit with the code ExitCodePolicy selects
   SEE: settings@AppSettings
 - WHEN: a supplied value is not a function
@@ -78,7 +78,7 @@ RETURN:
 ERROR:
 - WHEN: metadata resolution, viper setup, or an extension returns an error
   MUST: return a nil cobra root, a nil viper instance, and that error
-- WHEN: loading the settings registry returns an error
+- WHEN: settings collide with flags or with each other under the App's naming
   MUST: return a nil cobra root, a nil viper instance, and that error
   SEE: settings@AppSettings
 - WHEN: a supplied value is not a function
@@ -229,7 +229,9 @@ content: |
      when cobra runs it during dispatch, after extensions have been applied.
   6. Apply extensions in declaration order, aborting on the first callback error.
      Then load the App's settings registry with the App configuration and this viper
-     instance, aborting on its error.
+     instance, aborting on a name collision. Any other load error is kept, and the
+     hook installed in step 5 returns it for a command that is not help, version or
+     completion instead of nil.
   7. Return the root, viper instance, and resolved version.
   On every error path, return nil artifacts and an empty version to the caller of the
   preparation helper.

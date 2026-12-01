@@ -36,6 +36,8 @@ INPUT:
   USES: SettingSpecFields
 - MUST: accept keys that satisfy SettingKeyGrammar
   USES: SettingKeyGrammar
+- WHEN: Namespace is nonempty
+  MUST: register the setting under its full key, the namespace, one dot and the key
 - WHEN: Parse is nil
   MUST: convert raw layer values by the BuiltinConversions entry for T
   USES: BuiltinConversions
@@ -47,14 +49,20 @@ ERROR:
 - WHEN: the key violates SettingKeyGrammar
   MUST: panic with the invalid_key message
   USES: SettingPanics
-- WHEN: a setting with the same key is already declared on the registry
+- WHEN: a nonempty Namespace violates SettingKeyGrammar
+  MUST: panic with the invalid_namespace message
+  USES: SettingPanics
+- WHEN: a setting with the same full key is already declared on the registry
   MUST: panic with the duplicate_key message
   USES: SettingPanics
 - WHEN: the key is a dotted-path prefix of another declared key on the registry, or another declared key is a dotted-path prefix of it
   MUST: panic with the key_prefix message
   USES: SettingPanics
-- WHEN: another declared key on the registry derives the same environment suffix
+- WHEN: another declared setting of the same kind, both namespaced or both app-relative, derives the same environment suffix
   MUST: panic with the env_collision message
+  USES: SettingPanics
+- WHEN: another declared setting has the same fixed source key, a source key being fixed when it comes from SourceKey or a namespace
+  MUST: panic with the source_collision message
   USES: SettingPanics
 - WHEN: Parse is nil and T is not a BuiltinConversions type
   MUST: panic with the unsupported_type message
@@ -63,7 +71,7 @@ ERROR:
   MUST: panic with the invalid_default message
   USES: SettingPanics
 SIDE-EFFECT:
-- MUST: register the setting in the registry under its key
+- MUST: register the setting in the registry under its full key
 - WHEN: the registry has already been loaded
   MUST: resolve the new setting from the attached source and its default, leaving environment and config-file layers to the next load
 INVARIANT:
@@ -95,7 +103,7 @@ INVARIANT:
 spec: Settings.Check
 INPUT:
 - MUST: provide Settings.Check(key string, value any) error and Setting[T].Check(value any) error
-- MUST: accept a setting key, or a source key when no setting key matches
+- MUST: accept a full setting key, or a source key when no full key matches
 RETURN:
 - WHEN: the value converts and validates
   MUST: return nil
@@ -120,6 +128,12 @@ RETURN:
 ERROR:
 - WHEN: viper returns a config-file error other than viper.ConfigFileNotFoundError
   MUST: return that error
+- WHEN: two settings derive the same environment name under the loading configuration
+  MUST: return the name_env_collision error
+  USES: SettingErrors
+- WHEN: two settings derive the same source key under the loading configuration
+  MUST: return the name_source_collision error
+  USES: SettingErrors
 - WHEN: a WithViper callback returns an error
   MUST: return that error
 - WHEN: an environment or config-file value fails conversion or validation
@@ -127,6 +141,7 @@ ERROR:
 - WHEN: Load returns an error
   MUST-NOT: change any resolved value or the attached source
 SIDE-EFFECT:
+- MUST: record the outcome so Settings.Err returns the error of the most recent load, or nil after a successful one
 - MUST: configure a fresh viper instance by the App configuration procedure before reading values
   SEE: runtime@Configuration
 - MUST: read each setting's environment and config-file values through that viper instance by SettingPrecedence
@@ -164,10 +179,18 @@ INVARIANT:
 ---
 spec: Settings.List
 RETURN:
-- MUST: return one SettingInfo per declared setting, sorted by key
+- MUST: return one SettingInfo per declared setting, sorted by full key
 - MUST: fill each SettingInfo with the fields SettingInfoFields describes
   USES: SettingInfoFields
 - MUST: provide Setting[T].Info() SettingInfo for one setting
+INVARIANT:
+- MUST: be safe for concurrent use with loads and source updates
+---
+spec: Settings.Err
+RETURN:
+- MUST: provide Settings.Err() error returning the error of the most recent load, including one an App deferred during preparation
+- WHEN: no load has run, or the most recent load succeeded
+  MUST: return nil
 INVARIANT:
 - MUST: be safe for concurrent use with loads and source updates
 ---
@@ -190,15 +213,26 @@ SIDE-EFFECT:
 - WHEN: the registry has no settings and no source is configured
   MUST-NOT: change any observable behavior of Execute or Build
 ERROR:
-- WHEN: a setting key equals a flag name of any command passed to Execute or Build, or a flag name is a dotted-path prefix of a setting key
+- WHEN: a full setting key equals a flag name of any command passed to Execute or Build, or a flag name is a dotted-path prefix of a full setting key
   MUST: return the flag_collision error from preparation
   USES: SettingErrors
-- WHEN: a setting key derives the same environment suffix as a flag name
+- WHEN: a setting derives the same environment name as a flag under the App's configuration
   MUST: return the flag_env_collision error from preparation
   USES: SettingErrors
-- WHEN: loading the registry returns an error
-  MUST: return that error from preparation, so Build returns it with nil artifacts and Execute exits with it
+- WHEN: two settings derive the same environment name or source key under the App's configuration
+  MUST: return that collision error from preparation
+  SEE: Settings.Load
+- WHEN: loading the registry fails for any other reason, such as a bad environment or config-file value
+  MUST-NOT: fail preparation, so Build returns its artifacts and help, version and completion keep working
+- WHEN: loading the registry failed during preparation and cobra runs the root PersistentPreRunE for a command outside DeferredLoadExemptions
+  MUST: return the load error from that hook, so the command function never runs
+  USES: DeferredLoadExemptions
+- WHEN: loading the registry failed during preparation and the executing command is in DeferredLoadExemptions
+  MUST-NOT: return the load error
+  USES: DeferredLoadExemptions
 INVARIANT:
+- MUST: leave the load error available through Settings.Err for embedders that use Build without dispatching
+  SEE: Settings.Err
 - MUST-NOT: change the replacer, keys, environment names or binding of existing flags
 - MUST-NOT: bind settings to command-line flags
   USES: SettingsDecisions
@@ -221,6 +255,9 @@ content:
   SourceKey:
     meaning: source key used for this setting instead of the derived one
     when_zero: derive the source key by SettingNaming
+  Namespace:
+    meaning: fixed namespace that makes every derived name independent of the loading App, the way a library declares its settings
+    when_zero: app-relative names derived from the loading App
 ---
 design: SettingKeyGrammar
 type: algorithm
@@ -235,6 +272,16 @@ content: |
 design: SettingNaming
 type: algorithm
 content: |
+  Full key: the namespace, one dot and the key when Namespace is nonempty; otherwise
+  the key. The registry, Check, List and Info use the full key.
+  Namespaced settings have fixed names, independent of appName, WithEnvPrefix and
+  WithSourcePrefix:
+    environment name: the full key with every dot and hyphen replaced by an
+    underscore, upper-cased; namespace foo and key worker.memory become
+    FOO_WORKER_MEMORY under every App, including an App named foo.
+    source key: SourceKey when nonempty, otherwise the full key, foo.worker.memory.
+    config-file key: the full key, foo.worker.memory.
+  App-relative settings, the default for an application's own settings:
   Environment prefix: the App's envPrefix when nonempty, otherwise appName with hyphens
   replaced by underscores, upper-cased; the same derivation flags use.
   Environment suffix: the key with every dot and every hyphen replaced by an underscore,
@@ -243,7 +290,7 @@ content: |
   empty. Key worker.memory in app myapp becomes MYAPP_WORKER_MEMORY.
   The environment name is bound to the key explicitly with viper.BindEnv, so the shared
   environment-key replacer, which maps only hyphens, is left unchanged.
-  Config-file key: the dotted key itself, which viper reads as a nested path in YAML,
+  Config-file key: the full key, which viper reads as a nested path in YAML,
   TOML or JSON.
   Source key: SourceKey when nonempty. Otherwise the source prefix, one dot, and the key,
   where the source prefix is the WithSourcePrefix value when that option was given and
@@ -341,8 +388,12 @@ content:
     message: "venom: setting %q already declared"
   key_prefix:
     message: "venom: setting %q overlaps setting %q: one key is a prefix of the other"
+  invalid_namespace:
+    message: "venom: setting %q: invalid namespace %q"
   env_collision:
     message: "venom: settings %q and %q share environment suffix %q"
+  source_collision:
+    message: "venom: settings %q and %q share source key %q"
   unsupported_type:
     message: "venom: setting %q: type %s needs a Parse function"
   invalid_default:
@@ -354,7 +405,25 @@ content:
   flag_collision:
     message: "venom: setting %q collides with flag %q"
   flag_env_collision:
-    message: "venom: setting %q and flag %q share environment suffix %q"
+    message: "venom: setting %q and flag %q share environment variable %q"
+  name_env_collision:
+    message: "venom: settings %q and %q share environment variable %q"
+  name_source_collision:
+    message: "venom: settings %q and %q share source key %q"
+---
+design: DeferredLoadExemptions
+type: catalog
+content:
+  help:
+    origin: cobra help command
+  completion:
+    origin: cobra completion command and its subcommands
+  __complete:
+    origin: cobra shell completion request
+  __completeNoDesc:
+    origin: cobra shell completion request without descriptions
+  man:
+    origin: fang man-page command
 ---
 design: SettingsDecisions
 type: constraint
@@ -379,5 +448,14 @@ content: |
   which commands expose which settings.
   No CLI subcommand is added, because venom's command tree holds only the
   application's own functions; List is the API a config command calls.
+  A library declares its settings with SettingSpec.Namespace, a field rather than a
+  namespace handle because Go methods cannot take type parameters. Its names then
+  stay the same under every host App and in its own CLI.
+  An App defers a bad environment or config-file value to the moment a command runs,
+  through the root PersistentPreRunE venom already installs, so help, version and
+  completion work with a broken environment; command.go is untouched. Build succeeds
+  for the same reason, because its artifacts are usually dispatched, and Settings.Err
+  gives embedders that never dispatch the same error. Name collisions are declaration
+  bugs and still fail preparation. Load and LoadSettings return every error directly.
   The source is attached through WithSource on New, Load or LoadSettings rather than
   through Build's return values, so extensions, Execute and Build share one wiring point.

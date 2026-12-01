@@ -61,6 +61,12 @@ type SettingSpec[T any] struct {
 	Validate func(T) error
 	// SourceKey overrides the derived source key ("<app>.<key>").
 	SourceKey string
+	// Namespace fixes the setting's names independently of the App that
+	// loads it; libraries should always set it. Key "worker.memory" in
+	// namespace "foo" has full key "foo.worker.memory", env name
+	// FOO_WORKER_MEMORY, source key "foo.worker.memory" and config-file key
+	// "foo.worker.memory" under every App. Empty means app-relative names.
+	Namespace string
 }
 
 // SettingInfo describes one declared setting. See settings@SettingInfoFields.
@@ -91,6 +97,7 @@ type Settings struct {
 	gen       uint64
 	logger    *slog.Logger
 	loaded    bool
+	loadErr   error
 
 	// Ordered OnChange delivery without holding mu; see unlockAndNotify.
 	queue      []func()
@@ -134,6 +141,12 @@ func DefineSetting[T any](s *Settings, key string, spec SettingSpec[T]) *Setting
 	if !settingKeyRE.MatchString(key) {
 		panic(fmt.Sprintf("venom: invalid setting key %q", key))
 	}
+	if spec.Namespace != "" {
+		if !settingKeyRE.MatchString(spec.Namespace) {
+			panic(fmt.Sprintf("venom: setting %q: invalid namespace %q", key, spec.Namespace))
+		}
+		key = spec.Namespace + "." + key
+	}
 	parse := spec.Parse
 	if parse == nil {
 		conv, ok := builtinConverter[T]()
@@ -154,6 +167,7 @@ func DefineSetting[T any](s *Settings, key string, spec SettingSpec[T]) *Setting
 			typeName:    reflect.TypeFor[T]().String(),
 			srcOverride: spec.SourceKey,
 			envSuffix:   settingEnvSuffix(key),
+			namespaced:  spec.Namespace != "",
 		},
 		reg:      s,
 		def:      spec.Default,
@@ -172,9 +186,14 @@ func DefineSetting[T any](s *Settings, key string, spec SettingSpec[T]) *Setting
 			s.mu.Unlock()
 			panic(fmt.Sprintf("venom: setting %q overlaps setting %q: one key is a prefix of the other", key, other))
 		}
-		if e.base().envSuffix == st.envSuffix {
+		ob := e.base()
+		if ob.namespaced == st.namespaced && ob.envSuffix == st.envSuffix {
 			s.mu.Unlock()
 			panic(fmt.Sprintf("venom: settings %q and %q share environment suffix %q", key, other, st.envSuffix))
+		}
+		if fk := st.fixedSourceKey(); fk != "" && fk == ob.fixedSourceKey() {
+			s.mu.Unlock()
+			panic(fmt.Sprintf("venom: settings %q and %q share source key %q", key, other, fk))
 		}
 	}
 	s.entries[key] = st
@@ -199,8 +218,17 @@ func (s *Settings) Load(opts ...Option) error {
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	err := s.loadWith(&cfg)
+	s.setErr(err)
+	return err
+}
+
+func (s *Settings) loadWith(cfg *appConfig) error {
+	if err := s.checkNames(cfg, nil); err != nil {
+		return err
+	}
 	v := viper.New()
-	if err := setupViper(&cfg, v); err != nil {
+	if err := setupViper(cfg, v); err != nil {
 		return err
 	}
 	for _, ext := range cfg.extensions {
@@ -210,7 +238,21 @@ func (s *Settings) Load(opts ...Option) error {
 			}
 		}
 	}
-	return s.load(&cfg, v)
+	return s.load(cfg, v)
+}
+
+// Err returns the error of the most recent load, including one an App
+// deferred during Execute or Build, or nil. See settings@Settings.Err.
+func (s *Settings) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadErr
+}
+
+func (s *Settings) setErr(err error) {
+	s.mu.Lock()
+	s.loadErr = err
+	s.mu.Unlock()
 }
 
 // staticVal is a viper-layer value captured at load time.
@@ -231,7 +273,7 @@ func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
 	var errs []error
 	for _, key := range keys {
 		e := s.entries[key]
-		envName := flagToEnvVar(prefix, e.base().envSuffix)
+		envName := e.base().envNameFor(prefix)
 		_ = v.BindEnv(key, envName)
 		if !v.IsSet(key) {
 			continue
@@ -426,17 +468,8 @@ func (s *Settings) unlockAndNotify(pending []func()) {
 // registry's current naming and indexes it by source key.
 func (s *Settings) nameLocked(e settingEntry) {
 	b := e.base()
-	b.envName = flagToEnvVar(s.envPrefix, b.envSuffix)
-	switch {
-	case b.srcOverride != "":
-		b.sourceKey = b.srcOverride
-	case s.srcPrefix != nil && *s.srcPrefix == "":
-		b.sourceKey = b.key
-	case s.srcPrefix != nil:
-		b.sourceKey = *s.srcPrefix + "." + b.key
-	default:
-		b.sourceKey = s.appName + "." + b.key
-	}
+	b.envName = b.envNameFor(s.envPrefix)
+	b.sourceKey = b.sourceKeyFor(s.appName, s.srcPrefix)
 	s.bySource[b.sourceKey] = append(s.bySource[b.sourceKey], e)
 }
 
@@ -482,19 +515,35 @@ func (s *Settings) List() []SettingInfo {
 	return out
 }
 
-// checkFlags implements the flag collision errors of settings@AppSettings.
-func (s *Settings) checkFlags(metas []*FuncMeta) error {
+// checkNames implements the name collision errors of settings@Settings.Load
+// and settings@AppSettings: under cfg's naming, no two settings may share an
+// environment name or source key, and no setting may collide with a flag of
+// metas by key, dotted prefix or environment name.
+func (s *Settings) checkNames(cfg *appConfig, metas []*FuncMeta) error {
+	prefix := envPrefixFor(cfg)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	envs := map[string]string{}
+	srcs := map[string]string{}
 	for _, key := range s.sortedKeysLocked() {
-		suffix := s.entries[key].base().envSuffix
+		b := s.entries[key].base()
+		env := b.envNameFor(prefix)
+		if other, dup := envs[env]; dup {
+			return fmt.Errorf("venom: settings %q and %q share environment variable %q", other, key, env)
+		}
+		envs[env] = key
+		src := b.sourceKeyFor(cfg.appName, cfg.settings.sourcePrefix)
+		if other, dup := srcs[src]; dup {
+			return fmt.Errorf("venom: settings %q and %q share source key %q", other, key, src)
+		}
+		srcs[src] = key
 		for _, m := range metas {
 			for _, p := range m.Params {
 				if p.FlagName == key || isKeyPrefix(p.FlagName, key) {
 					return fmt.Errorf("venom: setting %q collides with flag %q", key, p.FlagName)
 				}
-				if fs := settingEnvSuffix(p.FlagName); fs == suffix {
-					return fmt.Errorf("venom: setting %q and flag %q share environment suffix %q", key, p.FlagName, suffix)
+				if fe := flagToEnvVar(prefix, p.FlagName); fe == env {
+					return fmt.Errorf("venom: setting %q and flag %q share environment variable %q", key, p.FlagName, env)
 				}
 			}
 		}
@@ -550,10 +599,46 @@ type settingBase struct {
 	srcOverride string
 	envSuffix   string
 
+	namespaced bool
+
 	envName   string
 	sourceKey string
 	static    *staticVal
 	warned    map[string]struct{}
+}
+
+// envNameFor implements the environment name of settings@SettingNaming.
+func (b *settingBase) envNameFor(prefix string) string {
+	if b.namespaced {
+		return b.envSuffix
+	}
+	return flagToEnvVar(prefix, b.envSuffix)
+}
+
+// fixedSourceKey returns the source key that no App option can change, or
+// "" for an app-relative setting without SourceKey.
+func (b *settingBase) fixedSourceKey() string {
+	switch {
+	case b.srcOverride != "":
+		return b.srcOverride
+	case b.namespaced:
+		return b.key
+	}
+	return ""
+}
+
+// sourceKeyFor implements the source key of settings@SettingNaming.
+func (b *settingBase) sourceKeyFor(appName string, srcPrefix *string) string {
+	if fk := b.fixedSourceKey(); fk != "" {
+		return fk
+	}
+	switch {
+	case srcPrefix != nil && *srcPrefix == "":
+		return b.key
+	case srcPrefix != nil:
+		return *srcPrefix + "." + b.key
+	}
+	return appName + "." + b.key
 }
 
 // settingEntry is the type-erased view the registry uses.

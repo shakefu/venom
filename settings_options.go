@@ -3,6 +3,7 @@ package venom
 import (
 	"log/slog"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
 
@@ -60,16 +61,42 @@ func WithAllowEmptyEnv(allow bool) Option {
 	}
 }
 
-// loadAppSettings implements settings@AppSettings: check settings against
-// the commands' flag names, then load the registry from the App's viper
-// instance.
-func loadAppSettings(cfg *appConfig, v *viper.Viper, metas []*FuncMeta) error {
+// loadAppSettings implements settings@AppSettings. A name collision is
+// returned as fatal and fails preparation. Any other load error is returned
+// as deferred: preparation succeeds, Settings.Err reports it, and the root
+// PersistentPreRunE returns it for a command that is not exempt.
+func loadAppSettings(cfg *appConfig, v *viper.Viper, metas []*FuncMeta) (deferred, fatal error) {
 	reg := cfg.settings.registry
 	if reg == nil {
 		reg = defaultSettings
 	}
-	if err := reg.checkFlags(metas); err != nil {
-		return err
+	if err := reg.checkNames(cfg, metas); err != nil {
+		reg.setErr(err)
+		return nil, err
 	}
-	return reg.load(cfg, v)
+	err := reg.load(cfg, v)
+	reg.setErr(err)
+	return err, nil
+}
+
+// deferredLoadExempt implements settings@DeferredLoadExemptions: the
+// top-level commands cobra and fang add for help, completion and man pages.
+var deferredLoadExempt = map[string]bool{
+	"help":                          true,
+	"completion":                    true,
+	cobra.ShellCompRequestCmd:       true,
+	cobra.ShellCompNoDescRequestCmd: true,
+	"man":                           true,
+}
+
+// settingsRunError returns the deferred settings load error for the
+// executing command, or nil when there is none or the command is exempt.
+func settingsRunError(cmd *cobra.Command, deferred error) error {
+	if deferred == nil {
+		return nil
+	}
+	if path := buildCommandPath(cmd); len(path) > 0 && deferredLoadExempt[path[0]] {
+		return nil
+	}
+	return deferred
 }
