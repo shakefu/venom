@@ -1,0 +1,699 @@
+package venom
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"reflect"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/spf13/viper"
+)
+
+// Source is an optional dynamic configuration layer for settings. It ranks
+// below the config file and above declared defaults. Venom imports no
+// implementation; any type with these two methods satisfies it. See
+// settings@Source in settings.yass.yaml.
+type Source interface {
+	// Lookup returns the cached value for key. No network I/O, never blocks on the
+	// store, never writes a default. ok is false when the key is not in the cache.
+	Lookup(key string) (value any, ok bool)
+	// OnChange registers fn to be called after the source changes, with the keys whose
+	// values were added, changed or removed. It returns a function that unregisters fn.
+	OnChange(fn func(keys []string)) (cancel func())
+}
+
+// Layer names the configuration layer that supplied a setting's value.
+type Layer string
+
+// Layers, from lowest to highest precedence. LayerViper marks a value an
+// extension wrote into viper with Set or SetDefault.
+const (
+	LayerDefault Layer = "default"
+	LayerSource  Layer = "source"
+	LayerConfig  Layer = "config"
+	LayerEnv     Layer = "env"
+	LayerViper   Layer = "viper"
+)
+
+// ErrUnknownSetting is wrapped by Check when no setting matches the key.
+var ErrUnknownSetting = errors.New("venom: unknown setting")
+
+// SettingSpec declares a setting's default, description, conversion,
+// validation and optional source-key override. See settings@SettingSpecFields.
+type SettingSpec[T any] struct {
+	// Default is used when no layer supplies a value.
+	Default T
+	// Desc is a human description, reported by List.
+	Desc string
+	// Parse converts a raw layer value (a string from the environment, a
+	// typed value from the config file, or whatever the Source holds) to T.
+	// When nil, the built-in conversion for T is used; T must then be one of
+	// string, bool, int, int64, float64, time.Duration or []string.
+	Parse func(raw any) (T, error)
+	// Validate rejects a converted value. It also runs on Default at
+	// declaration.
+	Validate func(T) error
+	// SourceKey overrides the derived source key ("<app>.<key>").
+	SourceKey string
+}
+
+// SettingInfo describes one declared setting. See settings@SettingInfoFields.
+type SettingInfo struct {
+	Key       string
+	Env       string
+	ConfigKey string
+	SourceKey string
+	Type      string
+	Desc      string
+	Default   any
+	Value     any
+	Layer     Layer
+}
+
+// Settings is a registry of declared settings and the state that resolves
+// them. The zero value is not usable; call NewSettings. A package default
+// registry backs NewSetting and LoadSettings.
+type Settings struct {
+	mu        sync.Mutex
+	entries   map[string]settingEntry
+	bySource  map[string][]settingEntry
+	envPrefix string
+	appName   string
+	srcPrefix *string
+	src       Source
+	cancel    func()
+	gen       uint64
+	logger    *slog.Logger
+	loaded    bool
+
+	// Ordered OnChange delivery without holding mu; see unlockAndNotify.
+	queue      []func()
+	delivering bool
+}
+
+var defaultSettings = NewSettings()
+
+// DefaultSettings returns the package default registry, which NewSetting
+// declares on, LoadSettings loads, and an App loads unless WithSettings
+// selects another.
+func DefaultSettings() *Settings { return defaultSettings }
+
+// NewSettings returns an empty registry.
+func NewSettings() *Settings {
+	s := &Settings{
+		entries:  map[string]settingEntry{},
+		bySource: map[string][]settingEntry{},
+	}
+	cfg := defaultConfig()
+	s.envPrefix = envPrefixFor(&cfg)
+	s.appName = cfg.appName
+	return s
+}
+
+// LoadSettings loads the package default registry. It is Load on
+// DefaultSettings; use it from a host process that runs no venom command.
+func LoadSettings(opts ...Option) error { return defaultSettings.Load(opts...) }
+
+// NewSetting declares a setting on the package default registry. It panics
+// on an invalid or conflicting declaration; see settings@DefineSetting.
+func NewSetting[T any](key string, spec SettingSpec[T]) *Setting[T] {
+	return DefineSetting(defaultSettings, key, spec)
+}
+
+// DefineSetting declares a setting on registry s. It panics on an invalid
+// key, a duplicate or overlapping key, an environment-name collision, a T
+// with no built-in conversion and no Parse, or a default that fails
+// Validate. See settings@DefineSetting.
+func DefineSetting[T any](s *Settings, key string, spec SettingSpec[T]) *Setting[T] {
+	if !settingKeyRE.MatchString(key) {
+		panic(fmt.Sprintf("venom: invalid setting key %q", key))
+	}
+	parse := spec.Parse
+	if parse == nil {
+		conv, ok := builtinConverter[T]()
+		if !ok {
+			panic(fmt.Sprintf("venom: setting %q: type %s needs a Parse function", key, reflect.TypeFor[T]()))
+		}
+		parse = conv
+	}
+	if spec.Validate != nil {
+		if err := spec.Validate(spec.Default); err != nil {
+			panic(fmt.Sprintf("venom: setting %q: invalid default: %v", key, err))
+		}
+	}
+	st := &Setting[T]{
+		settingBase: settingBase{
+			key:         key,
+			desc:        spec.Desc,
+			typeName:    reflect.TypeFor[T]().String(),
+			srcOverride: spec.SourceKey,
+			envSuffix:   settingEnvSuffix(key),
+		},
+		reg:      s,
+		def:      spec.Default,
+		parse:    parse,
+		validate: spec.Validate,
+	}
+	st.state.Store(&settingState[T]{value: spec.Default, layer: LayerDefault})
+
+	s.mu.Lock()
+	if _, dup := s.entries[key]; dup {
+		s.mu.Unlock()
+		panic(fmt.Sprintf("venom: setting %q already declared", key))
+	}
+	for other, e := range s.entries {
+		if isKeyPrefix(other, key) || isKeyPrefix(key, other) {
+			s.mu.Unlock()
+			panic(fmt.Sprintf("venom: setting %q overlaps setting %q: one key is a prefix of the other", key, other))
+		}
+		if e.base().envSuffix == st.envSuffix {
+			s.mu.Unlock()
+			panic(fmt.Sprintf("venom: settings %q and %q share environment suffix %q", key, other, st.envSuffix))
+		}
+	}
+	s.entries[key] = st
+	s.nameLocked(st)
+	var pending []func()
+	if s.loaded {
+		if f := s.resolveLocked(st); f != nil {
+			pending = append(pending, f)
+		}
+	}
+	s.unlockAndNotify(pending)
+	return st
+}
+
+// Load configures a fresh viper instance from opts exactly as an App does
+// (name, env prefix, config name and paths, WithViper callbacks), reads
+// every setting's environment and config-file values through it, attaches
+// the WithSource source if any, and resolves every setting. On error no
+// value and no source changes. See settings@Settings.Load.
+func (s *Settings) Load(opts ...Option) error {
+	cfg := defaultConfig()
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	v := viper.New()
+	if err := setupViper(&cfg, v); err != nil {
+		return err
+	}
+	for _, ext := range cfg.extensions {
+		if ext.target == extTargetViper && ext.viper != nil {
+			if err := ext.viper(v); err != nil {
+				return err
+			}
+		}
+	}
+	return s.load(&cfg, v)
+}
+
+// staticVal is a viper-layer value captured at load time.
+type staticVal struct {
+	value any
+	layer Layer
+}
+
+// load implements settings@Settings.Load against an already configured
+// viper instance. Viper is read only here, under s.mu.
+func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
+	prefix := envPrefixFor(cfg)
+	src := cfg.settings.source
+
+	s.mu.Lock()
+	keys := s.sortedKeysLocked()
+	statics := make(map[string]*staticVal, len(keys))
+	var errs []error
+	for _, key := range keys {
+		e := s.entries[key]
+		envName := flagToEnvVar(prefix, e.base().envSuffix)
+		_ = v.BindEnv(key, envName)
+		if !v.IsSet(key) {
+			continue
+		}
+		raw := v.Get(key)
+		layer := LayerViper
+		if val, ok := os.LookupEnv(envName); ok && (val != "" || cfg.settings.allowEmptyEnv) && raw == any(val) {
+			layer = LayerEnv
+		} else if v.InConfig(key) {
+			layer = LayerConfig
+		}
+		conv, err := e.convert(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("venom: setting %q from %s: %w", key, layer, err))
+			continue
+		}
+		statics[key] = &staticVal{value: conv, layer: layer}
+	}
+	if len(errs) > 0 {
+		s.mu.Unlock()
+		return errors.Join(errs...)
+	}
+	// Supersede the previous subscription before subscribing again.
+	s.gen++
+	gen := s.gen
+	oldCancel := s.cancel
+	s.cancel, s.src = nil, nil
+	s.mu.Unlock()
+
+	if oldCancel != nil {
+		oldCancel()
+	}
+	var cancel func()
+	if src != nil {
+		cancel = src.OnChange(func(keys []string) { s.sourceChanged(gen, keys) })
+	}
+
+	s.mu.Lock()
+	if s.gen != gen {
+		// A concurrent Load or Detach superseded this one.
+		s.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return nil
+	}
+	s.envPrefix = prefix
+	s.appName = cfg.appName
+	s.srcPrefix = cfg.settings.sourcePrefix
+	s.logger = cfg.settings.logger
+	s.src, s.cancel = src, cancel
+	s.loaded = true
+	s.bySource = map[string][]settingEntry{}
+	var pending []func()
+	for _, key := range keys {
+		e := s.entries[key]
+		e.base().static = statics[key]
+		s.nameLocked(e)
+		if f := s.resolveLocked(e); f != nil {
+			pending = append(pending, f)
+		}
+	}
+	// Entries declared concurrently with this load have no snapshot yet.
+	for key, e := range s.entries {
+		if !containsKey(keys, key) {
+			s.nameLocked(e)
+			if f := s.resolveLocked(e); f != nil {
+				pending = append(pending, f)
+			}
+		}
+	}
+	s.unlockAndNotify(pending)
+	return nil
+}
+
+// Detach cancels the source subscription and re-resolves every setting
+// without the source layer. See settings@Settings.Detach.
+func (s *Settings) Detach() {
+	s.mu.Lock()
+	s.gen++
+	cancel := s.cancel
+	s.cancel, s.src = nil, nil
+	var pending []func()
+	for _, key := range s.sortedKeysLocked() {
+		if f := s.resolveLocked(s.entries[key]); f != nil {
+			pending = append(pending, f)
+		}
+	}
+	s.unlockAndNotify(pending)
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// sourceChanged implements settings@SourceUpdate.
+func (s *Settings) sourceChanged(gen uint64, keys []string) {
+	s.mu.Lock()
+	if s.gen != gen || s.src == nil {
+		s.mu.Unlock()
+		return
+	}
+	var pending []func()
+	seen := map[settingEntry]bool{}
+	for _, k := range keys {
+		for _, e := range s.bySource[k] {
+			if seen[e] {
+				continue
+			}
+			seen[e] = true
+			if f := s.resolveLocked(e); f != nil {
+				pending = append(pending, f)
+			}
+		}
+	}
+	s.unlockAndNotify(pending)
+}
+
+// resolveLocked applies settings@SettingPrecedence to one entry and returns
+// its pending OnChange delivery, or nil when the value did not change.
+func (s *Settings) resolveLocked(e settingEntry) func() {
+	b := e.base()
+	if st := b.static; st != nil {
+		return e.store(st.value, st.layer)
+	}
+	if s.src != nil {
+		if raw, ok := s.src.Lookup(b.sourceKey); ok {
+			v, err := e.convert(raw)
+			if err != nil {
+				s.warnLocked(b, raw, err)
+				return nil
+			}
+			b.warned = nil
+			return e.store(v, LayerSource)
+		}
+	}
+	b.warned = nil
+	return e.storeDefault()
+}
+
+// warnLocked logs a rejected source value once per (key, value) until the
+// key next resolves cleanly.
+func (s *Settings) warnLocked(b *settingBase, raw any, err error) {
+	id := fmt.Sprintf("%T:%#v", raw, raw)
+	if _, done := b.warned[id]; done {
+		return
+	}
+	if b.warned == nil {
+		b.warned = map[string]struct{}{}
+	}
+	b.warned[id] = struct{}{}
+	logger := s.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Warn("venom: rejected source value; keeping last good value",
+		"setting", b.key, "source_key", b.sourceKey, "value", raw, "error", err)
+}
+
+// unlockAndNotify releases s.mu and delivers pending OnChange callbacks in
+// resolution order, one at a time, without holding s.mu. Whichever goroutine
+// finds the queue idle drains it.
+func (s *Settings) unlockAndNotify(pending []func()) {
+	s.queue = append(s.queue, pending...)
+	if s.delivering || len(s.queue) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	s.delivering = true
+	for len(s.queue) > 0 {
+		f := s.queue[0]
+		s.queue[0] = nil
+		s.queue = s.queue[1:]
+		s.mu.Unlock()
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					s.mu.Lock()
+					s.delivering = false
+					s.mu.Unlock()
+					panic(r)
+				}
+			}()
+			f()
+		}()
+		s.mu.Lock()
+	}
+	s.delivering = false
+	s.mu.Unlock()
+}
+
+// nameLocked derives an entry's environment name and source key from the
+// registry's current naming and indexes it by source key.
+func (s *Settings) nameLocked(e settingEntry) {
+	b := e.base()
+	b.envName = flagToEnvVar(s.envPrefix, b.envSuffix)
+	switch {
+	case b.srcOverride != "":
+		b.sourceKey = b.srcOverride
+	case s.srcPrefix != nil && *s.srcPrefix == "":
+		b.sourceKey = b.key
+	case s.srcPrefix != nil:
+		b.sourceKey = *s.srcPrefix + "." + b.key
+	default:
+		b.sourceKey = s.appName + "." + b.key
+	}
+	s.bySource[b.sourceKey] = append(s.bySource[b.sourceKey], e)
+}
+
+func (s *Settings) sortedKeysLocked() []string {
+	keys := make([]string, 0, len(s.entries))
+	for k := range s.entries {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// Check reports whether value would be accepted for the setting with the
+// given setting key or, failing that, source key, without applying it. See
+// settings@Settings.Check.
+func (s *Settings) Check(key string, value any) error {
+	s.mu.Lock()
+	e, ok := s.entries[key]
+	if !ok {
+		if es := s.bySource[key]; len(es) > 0 {
+			e, ok = es[0], true
+		}
+	}
+	s.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("%w %q", ErrUnknownSetting, key)
+	}
+	if _, err := e.convert(value); err != nil {
+		return fmt.Errorf("venom: setting %q: %w", e.base().key, err)
+	}
+	return nil
+}
+
+// List returns every declared setting, sorted by key. See
+// settings@Settings.List.
+func (s *Settings) List() []SettingInfo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]SettingInfo, 0, len(s.entries))
+	for _, key := range s.sortedKeysLocked() {
+		out = append(out, s.entries[key].info())
+	}
+	return out
+}
+
+// checkFlags implements the flag collision errors of settings@AppSettings.
+func (s *Settings) checkFlags(metas []*FuncMeta) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, key := range s.sortedKeysLocked() {
+		suffix := s.entries[key].base().envSuffix
+		for _, m := range metas {
+			for _, p := range m.Params {
+				if p.FlagName == key || isKeyPrefix(p.FlagName, key) {
+					return fmt.Errorf("venom: setting %q collides with flag %q", key, p.FlagName)
+				}
+				if fs := settingEnvSuffix(p.FlagName); fs == suffix {
+					return fmt.Errorf("venom: setting %q and flag %q share environment suffix %q", key, p.FlagName, suffix)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// OneOf returns a Validate function that accepts only the listed values,
+// for enum-like settings such as OneOf("host", "worker").
+func OneOf[T comparable](allowed ...T) func(T) error {
+	return func(v T) error {
+		for _, a := range allowed {
+			if v == a {
+				return nil
+			}
+		}
+		return fmt.Errorf("%#v is not one of %v", v, allowed)
+	}
+}
+
+// settingKeyRE implements settings@SettingKeyGrammar.
+var settingKeyRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*$`)
+
+// settingEnvSuffix implements the environment suffix of settings@SettingNaming.
+func settingEnvSuffix(key string) string {
+	return strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(key))
+}
+
+// isKeyPrefix reports whether prefix is a proper dotted-path prefix of key.
+func isKeyPrefix(prefix, key string) bool {
+	return strings.HasPrefix(key, prefix+".")
+}
+
+func containsKey(keys []string, k string) bool {
+	i := sort.SearchStrings(keys, k)
+	return i < len(keys) && keys[i] == k
+}
+
+// envPrefixFor derives the environment prefix exactly as setupViper does.
+func envPrefixFor(cfg *appConfig) string {
+	if cfg.envPrefix != "" {
+		return cfg.envPrefix
+	}
+	return strings.ToUpper(strings.ReplaceAll(cfg.appName, "-", "_"))
+}
+
+// settingBase is the type-independent part of a setting. Fields other than
+// the immutable declaration are guarded by the owning registry's mu.
+type settingBase struct {
+	key         string
+	desc        string
+	typeName    string
+	srcOverride string
+	envSuffix   string
+
+	envName   string
+	sourceKey string
+	static    *staticVal
+	warned    map[string]struct{}
+}
+
+// settingEntry is the type-erased view the registry uses.
+type settingEntry interface {
+	base() *settingBase
+	convert(raw any) (any, error)
+	store(value any, layer Layer) func()
+	storeDefault() func()
+	info() SettingInfo
+}
+
+type settingState[T any] struct {
+	value T
+	layer Layer
+}
+
+// Setting is a typed handle to a declared setting. Get is lock-free and
+// safe for concurrent use.
+type Setting[T any] struct {
+	settingBase
+	reg      *Settings
+	def      T
+	parse    func(any) (T, error)
+	validate func(T) error
+	state    atomic.Pointer[settingState[T]]
+
+	cbMu   sync.Mutex
+	cbs    map[uint64]func(old, new T)
+	nextCb uint64
+}
+
+// Get returns the setting's current resolved value. See settings@Setting.Get.
+func (st *Setting[T]) Get() T { return st.state.Load().value }
+
+// Key returns the setting key.
+func (st *Setting[T]) Key() string { return st.key }
+
+// Check reports whether value would be accepted for this setting, without
+// applying it.
+func (st *Setting[T]) Check(value any) error {
+	if _, err := st.convertT(value); err != nil {
+		return fmt.Errorf("venom: setting %q: %w", st.key, err)
+	}
+	return nil
+}
+
+// Info describes this setting.
+func (st *Setting[T]) Info() SettingInfo {
+	st.reg.mu.Lock()
+	defer st.reg.mu.Unlock()
+	return st.info()
+}
+
+// OnChange registers fn to run when the resolved value changes. It returns
+// a function that unregisters fn. See settings@Setting.OnChange.
+func (st *Setting[T]) OnChange(fn func(old, new T)) (cancel func()) {
+	st.cbMu.Lock()
+	defer st.cbMu.Unlock()
+	if st.cbs == nil {
+		st.cbs = map[uint64]func(old, new T){}
+	}
+	id := st.nextCb
+	st.nextCb++
+	st.cbs[id] = fn
+	return func() {
+		st.cbMu.Lock()
+		delete(st.cbs, id)
+		st.cbMu.Unlock()
+	}
+}
+
+func (st *Setting[T]) base() *settingBase { return &st.settingBase }
+
+func (st *Setting[T]) convertT(raw any) (T, error) {
+	v, err := st.parse(raw)
+	if err != nil {
+		return v, err
+	}
+	if st.validate != nil {
+		if err := st.validate(v); err != nil {
+			var zero T
+			return zero, err
+		}
+	}
+	return v, nil
+}
+
+func (st *Setting[T]) convert(raw any) (any, error) {
+	v, err := st.convertT(raw)
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func (st *Setting[T]) storeDefault() func() { return st.storeT(st.def, LayerDefault) }
+
+func (st *Setting[T]) store(value any, layer Layer) func() {
+	return st.storeT(value.(T), layer)
+}
+
+func (st *Setting[T]) storeT(value T, layer Layer) func() {
+	old := st.state.Load()
+	if old.layer == layer && reflect.DeepEqual(old.value, value) {
+		return nil
+	}
+	st.state.Store(&settingState[T]{value: value, layer: layer})
+	if reflect.DeepEqual(old.value, value) {
+		return nil
+	}
+	oldV := old.value
+	return func() {
+		st.cbMu.Lock()
+		ids := make([]uint64, 0, len(st.cbs))
+		for id := range st.cbs {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		fns := make([]func(old, new T), 0, len(ids))
+		for _, id := range ids {
+			fns = append(fns, st.cbs[id])
+		}
+		st.cbMu.Unlock()
+		for _, fn := range fns {
+			fn(oldV, value)
+		}
+	}
+}
+
+func (st *Setting[T]) info() SettingInfo {
+	cur := st.state.Load()
+	return SettingInfo{
+		Key:       st.key,
+		Env:       st.envName,
+		ConfigKey: st.key,
+		SourceKey: st.sourceKey,
+		Type:      st.typeName,
+		Desc:      st.desc,
+		Default:   st.def,
+		Value:     cur.value,
+		Layer:     cur.layer,
+	}
+}

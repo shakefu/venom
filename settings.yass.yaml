@@ -1,0 +1,383 @@
+# yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
+---
+description: >
+  Settings that are not flags. A setting is a typed, dotted key declared through a Go
+  API on a Settings registry, resolved by flag-free precedence (environment, config
+  file, an optional dynamic Source, declared default), parsed and validated when its
+  inputs change rather than when it is read, and read lock-free from any goroutine.
+  The dynamic layer is any value satisfying the Source interface; venom imports no
+  implementation of it. An App loads its registry during preparation; a library in a
+  host process with no command can load one directly.
+version: v1
+related:
+- README.md
+---
+spec: Source
+INPUT:
+- MUST: define the Source interface with exactly the methods Lookup(key string) (value any, ok bool) and OnChange(fn func(keys []string)) (cancel func())
+- MUST: treat a false ok from Lookup as the key being absent from the source
+- MUST: accept Lookup values of any dynamic type, including string, json.Number, bool and float64
+- MUST: accept change notifications from any goroutine, including concurrently
+RETURN:
+- MUST: subscribe through OnChange once per load and keep the returned cancel function
+  SEE: Settings.Load
+INVARIANT:
+- MUST-NOT: import any concrete source implementation, because the dynamic-config library that implements Source imports venom
+- MUST-NOT: use viper's remote key-value provider or its watch loop for the dynamic layer
+  USES: SettingsDecisions
+- MUST: rely on Lookup performing no network I/O and never blocking on the backing store
+- MUST: call Lookup only from inside a load or a change notification, never from Get
+---
+spec: DefineSetting
+INPUT:
+- MUST: provide DefineSetting[T any](s *Settings, key string, spec SettingSpec[T]) *Setting[T] to declare a setting on a given registry
+- MUST: provide NewSetting[T any](key string, spec SettingSpec[T]) *Setting[T] to declare a setting on the package default registry
+- MUST: accept the SettingSpec fields SettingSpecFields catalogues
+  USES: SettingSpecFields
+- MUST: accept keys that satisfy SettingKeyGrammar
+  USES: SettingKeyGrammar
+- WHEN: Parse is nil
+  MUST: convert raw layer values by the BuiltinConversions entry for T
+  USES: BuiltinConversions
+RETURN:
+- MUST: return a handle whose Get yields the validated default until a load resolves another layer
+- MUST: derive the environment name, config-file key and source key by SettingNaming
+  USES: SettingNaming
+ERROR:
+- WHEN: the key violates SettingKeyGrammar
+  MUST: panic with the invalid_key message
+  USES: SettingPanics
+- WHEN: a setting with the same key is already declared on the registry
+  MUST: panic with the duplicate_key message
+  USES: SettingPanics
+- WHEN: the key is a dotted-path prefix of another declared key on the registry, or another declared key is a dotted-path prefix of it
+  MUST: panic with the key_prefix message
+  USES: SettingPanics
+- WHEN: another declared key on the registry derives the same environment suffix
+  MUST: panic with the env_collision message
+  USES: SettingPanics
+- WHEN: Parse is nil and T is not a BuiltinConversions type
+  MUST: panic with the unsupported_type message
+  USES: SettingPanics
+- WHEN: the default fails Validate
+  MUST: panic with the invalid_default message
+  USES: SettingPanics
+SIDE-EFFECT:
+- MUST: register the setting in the registry under its key
+- WHEN: the registry has already been loaded
+  MUST: resolve the new setting from the attached source and its default, leaving environment and config-file layers to the next load
+INVARIANT:
+- MUST-NOT: depend on a cobra command or its RunE having run
+---
+spec: Setting.Get
+RETURN:
+- MUST: return the setting's current resolved value
+  USES: SettingPrecedence
+INVARIANT:
+- MUST: be safe for concurrent use with loads and source updates
+- MUST-NOT: acquire a lock, read viper, call the source, or parse on the read path
+- MUST-NOT: return a value that failed Parse or Validate
+---
+spec: Setting.OnChange
+INPUT:
+- MUST: accept a callback func(old, new T)
+RETURN:
+- MUST: return a cancel function that unregisters the callback and is safe to call more than once
+SIDE-EFFECT:
+- WHEN: a load or a source update changes the resolved value by reflect.DeepEqual
+  MUST: call every registered callback with the previous and new values after the new value is visible to Get
+- WHEN: a resolution leaves the value unchanged, including when only the supplying layer changed
+  MUST-NOT: call the callback
+- MUST: deliver callbacks from one registry in resolution order, one at a time
+INVARIANT:
+- MUST-NOT: hold the registry's resolution lock while a callback runs, so a callback may call Get, Check, List or Info
+---
+spec: Settings.Check
+INPUT:
+- MUST: provide Settings.Check(key string, value any) error and Setting[T].Check(value any) error
+- MUST: accept a setting key, or a source key when no setting key matches
+RETURN:
+- WHEN: the value converts and validates
+  MUST: return nil
+ERROR:
+- WHEN: no declared setting has the given setting key or source key
+  MUST: return an error wrapping ErrUnknownSetting
+- WHEN: Parse or the built-in conversion rejects the value
+  MUST: return that error, wrapped with the setting key
+- WHEN: Validate rejects the converted value
+  MUST: return that error, wrapped with the setting key
+INVARIANT:
+- MUST-NOT: change any resolved value, warning state, or callback
+---
+spec: Settings.Load
+INPUT:
+- MUST: provide Settings.Load(opts ...Option) error and the package-level LoadSettings(opts ...Option) error for the default registry
+- MUST: accept the App Options, honoring the SettingsOptions catalogue and WithName, WithEnvPrefix, WithConfigName, WithConfigPaths and WithViper
+  USES: SettingsOptions
+RETURN:
+- WHEN: every environment and config-file value converts and validates
+  MUST: return nil after applying the resolved values
+ERROR:
+- WHEN: viper returns a config-file error other than viper.ConfigFileNotFoundError
+  MUST: return that error
+- WHEN: a WithViper callback returns an error
+  MUST: return that error
+- WHEN: an environment or config-file value fails conversion or validation
+  MUST: return an error naming the setting key, the layer and the cause, joining one such error per failing setting
+- WHEN: Load returns an error
+  MUST-NOT: change any resolved value or the attached source
+SIDE-EFFECT:
+- MUST: configure a fresh viper instance by the App configuration procedure before reading values
+  SEE: runtime@Configuration
+- MUST: read each setting's environment and config-file values through that viper instance by SettingPrecedence
+  USES: SettingPrecedence
+- MUST: cancel the previous source subscription
+- WHEN: a source is configured
+  MUST: subscribe to it before resolving the initial values, so no change is lost between subscription and first lookup
+- MUST: resolve every setting, firing OnChange for each value that changed
+INVARIANT:
+- MUST: snapshot the environment and config-file layers at load time, so viper is read only while the registry lock is held during a load
+- MUST-NOT: apply WithCobra callbacks
+---
+spec: SourceUpdate
+INPUT:
+- MUST: accept the changed key list from the attached source's notification
+RETURN:
+- MUST: re-resolve every setting whose source key is in the list by SettingPrecedence
+  USES: SettingPrecedence
+- MUST: ignore keys that map to no setting
+ERROR:
+- WHEN: the source value fails conversion or validation
+  MUST: keep the last good value and its layer
+- WHEN: the source value fails conversion or validation and that key has not already warned for an equal value since it last resolved cleanly
+  MUST: log one record at slog.LevelWarn through the configured logger with the setting key, source key, value and error
+- MUST-NOT: panic or substitute a zero value for a rejected source value
+SIDE-EFFECT:
+- WHEN: the source no longer has the key
+  MUST: fall back to the next layer, which is the default unless an environment or config-file value pins the setting
+- WHEN: the setting is pinned by an environment or config-file value
+  MUST-NOT: change the value or fire OnChange
+- WHEN: a notification arrives after its subscription was cancelled by a later load or Detach
+  MUST-NOT: resolve anything
+INVARIANT:
+- MUST: serialize resolution with the registry lock so concurrent notifications and loads do not interleave
+---
+spec: Settings.List
+RETURN:
+- MUST: return one SettingInfo per declared setting, sorted by key
+- MUST: fill each SettingInfo with the fields SettingInfoFields describes
+  USES: SettingInfoFields
+- MUST: provide Setting[T].Info() SettingInfo for one setting
+INVARIANT:
+- MUST: be safe for concurrent use with loads and source updates
+---
+spec: Settings.Detach
+SIDE-EFFECT:
+- MUST: cancel the source subscription and stop consulting the source
+- MUST: re-resolve every setting without the source layer, firing OnChange for values that change
+INVARIANT:
+- MUST: be safe to call on a registry that has no source attached
+---
+spec: AppSettings
+INPUT:
+- MUST: load the registry WithSettings selects
+  USES: SettingsOptions
+- MUST: accept the SettingsOptions on New
+  USES: SettingsOptions
+SIDE-EFFECT:
+- MUST: load the registry with the App's configuration and the viper instance preparation created, after extensions have been applied
+  SEE: runtime@AppPreparation
+- WHEN: the registry has no settings and no source is configured
+  MUST-NOT: change any observable behavior of Execute or Build
+ERROR:
+- WHEN: a setting key equals a flag name of any command passed to Execute or Build, or a flag name is a dotted-path prefix of a setting key
+  MUST: return the flag_collision error from preparation
+  USES: SettingErrors
+- WHEN: a setting key derives the same environment suffix as a flag name
+  MUST: return the flag_env_collision error from preparation
+  USES: SettingErrors
+- WHEN: loading the registry returns an error
+  MUST: return that error from preparation, so Build returns it with nil artifacts and Execute exits with it
+INVARIANT:
+- MUST-NOT: change the replacer, keys, environment names or binding of existing flags
+- MUST-NOT: bind settings to command-line flags
+  USES: SettingsDecisions
+---
+design: SettingSpecFields
+type: catalog
+content:
+  Default:
+    meaning: value used when no other layer supplies one
+    when_zero: the zero value of T is the default
+  Desc:
+    meaning: human description reported by List
+    when_zero: empty description
+  Parse:
+    meaning: converts a raw layer value of any dynamic type to T or returns an error
+    when_zero: use the BuiltinConversions entry for T
+  Validate:
+    meaning: rejects a converted value by returning an error
+    when_zero: accept every converted value
+  SourceKey:
+    meaning: source key used for this setting instead of the derived one
+    when_zero: derive the source key by SettingNaming
+---
+design: SettingKeyGrammar
+type: algorithm
+content: |
+  A key is one or more segments joined by single dots.
+  A segment is one or more of the characters a-z, 0-9, hyphen and underscore, and starts
+  with a letter or digit.
+  Upper-case letters, empty segments, leading or trailing dots and every other character
+  are invalid, because viper lower-cases keys and a mixed-case key would read back under
+  a different name.
+---
+design: SettingNaming
+type: algorithm
+content: |
+  Environment prefix: the App's envPrefix when nonempty, otherwise appName with hyphens
+  replaced by underscores, upper-cased; the same derivation flags use.
+  Environment suffix: the key with every dot and every hyphen replaced by an underscore,
+  upper-cased.
+  Environment name: prefix, one underscore, suffix; the suffix alone when the prefix is
+  empty. Key worker.memory in app myapp becomes MYAPP_WORKER_MEMORY.
+  The environment name is bound to the key explicitly with viper.BindEnv, so the shared
+  environment-key replacer, which maps only hyphens, is left unchanged.
+  Config-file key: the dotted key itself, which viper reads as a nested path in YAML,
+  TOML or JSON.
+  Source key: SourceKey when nonempty. Otherwise the source prefix, one dot, and the key,
+  where the source prefix is the WithSourcePrefix value when that option was given and
+  appName otherwise; an explicitly empty source prefix yields the bare key.
+  Key worker.memory in app myapp has source key myapp.worker.memory.
+  Names derived from the App configuration are recomputed on every load; before the
+  first load they use the default App configuration.
+---
+design: SettingPrecedence
+type: algorithm
+content: |
+  Viper layer, read at load time only:
+    bind the environment name to the key, then ask viper whether the key is set.
+    When it is, take viper's value, so viper's own ranking decides between an
+    extension's Set override, the environment and the config file. Label the layer
+    env when the environment variable is present (nonempty, or empty with
+    WithAllowEmptyEnv) and viper's value is its text, config when the loaded config
+    file contains the key, and viper otherwise (a value an extension wrote with Set
+    or SetDefault).
+    Convert and validate it; failure is a load error.
+  Resolution, at load time and on every source notification for the key:
+    1. A viper-layer value captured at the last load wins.
+    2. Otherwise, when a source is attached and Lookup(source key) reports ok, convert
+       and validate that value. On success use it with layer source. On failure keep
+       the current value and layer and warn as SourceUpdate states.
+    3. Otherwise use the declared default with layer default.
+  Store the result atomically. Compare the old and new values with reflect.DeepEqual
+  to decide whether OnChange fires.
+  Flags are not a settings layer in this version.
+---
+design: BuiltinConversions
+type: catalog
+content:
+  string:
+    accepts: string as is, json.Number by its text, and bool or numeric scalars by fmt.Sprint
+    rejects: every other type
+  bool:
+    accepts: bool, and strings strconv.ParseBool accepts after trimming spaces
+    rejects: other strings and every other type
+  int:
+    accepts: integer types and json.Number or base-10 strings that fit int, and floats with no fractional part that fit int
+    rejects: fractional numbers, out-of-range values, other strings and every other type
+  int64:
+    accepts: integer types and json.Number or base-10 strings that fit int64, and floats with no fractional part that fit int64
+    rejects: fractional numbers, out-of-range values, other strings and every other type
+  float64:
+    accepts: float and integer types, and json.Number or strings strconv.ParseFloat accepts
+    rejects: other strings and every other type
+  time.Duration:
+    accepts: time.Duration, and strings time.ParseDuration accepts after trimming spaces
+    rejects: bare numbers, other strings and every other type
+  "[]string":
+    accepts: "[]string, []any whose elements are strings, and a string split on commas with each element trimmed and empty elements dropped"
+    rejects: every other type
+---
+design: SettingsOptions
+type: catalog
+content:
+  WithSettings:
+    effect: the App loads the supplied registry instead of the package default
+    default: the package default registry
+  WithSource:
+    effect: attach the supplied Source as the dynamic layer at each load
+    default: no dynamic layer
+  WithSourcePrefix:
+    effect: set the source prefix used to derive source keys, an empty string meaning none
+    default: appName
+  WithLogger:
+    effect: log rejected source values through the supplied logger
+    default: slog.Default at the time of logging
+  WithAllowEmptyEnv:
+    effect: call viper AllowEmptyEnv so an empty environment variable counts as set for flags and settings
+    default: an empty environment variable counts as unset
+---
+design: SettingInfoFields
+type: schema
+format: text
+content: |
+  Key: the setting key.
+  Env: the environment name derived at the last load.
+  ConfigKey: the config-file key.
+  SourceKey: the source key derived at the last load.
+  Type: the Go type of T as reflect formats it.
+  Desc: the declared description.
+  Default: the declared default as a T stored in an any.
+  Value: the current resolved value as a T stored in an any.
+  Layer: one of default, source, config, env or viper.
+---
+design: SettingPanics
+type: catalog
+content:
+  invalid_key:
+    message: "venom: invalid setting key %q"
+  duplicate_key:
+    message: "venom: setting %q already declared"
+  key_prefix:
+    message: "venom: setting %q overlaps setting %q: one key is a prefix of the other"
+  env_collision:
+    message: "venom: settings %q and %q share environment suffix %q"
+  unsupported_type:
+    message: "venom: setting %q: type %s needs a Parse function"
+  invalid_default:
+    message: "venom: setting %q: invalid default: %v"
+---
+design: SettingErrors
+type: catalog
+content:
+  flag_collision:
+    message: "venom: setting %q collides with flag %q"
+  flag_env_collision:
+    message: "venom: setting %q and flag %q share environment suffix %q"
+---
+design: SettingsDecisions
+type: constraint
+content: |
+  Declaration is a generic Go API, not an annotation. A setting has no function
+  parameter to hang an annotation on, a typed handle gives compile-time types and a
+  cheap Get, and libraries that never run codegen can declare settings. An annotation
+  form that generates DefineSetting calls can be added later on top of this API.
+  Registries are values. Settings is a type, and a package default registry backs
+  NewSetting and LoadSettings, matching the global command registry. Libraries declare
+  on the default registry at package init; an App loads it during preparation and a
+  host with no command calls LoadSettings. Tests and multi-tenant hosts use their own
+  registry through DefineSetting and WithSettings.
+  The dynamic layer is venom's own, held under the registry lock at the position of
+  viper's remote layer, because viper's remote provider is process-global and
+  document-shaped, merges from a goroutine without a lock, and never removes deleted keys.
+  Environment and config-file values are read through the App's viper instance at load
+  time and snapshotted, so there is one resolution path for env and config and no viper
+  access after the load.
+  Binding a setting to a command-line flag is deferred. Flags are per command and bound
+  only for the executing command; a settings-to-flag bridge needs a decision about
+  which commands expose which settings.
+  No CLI subcommand is added, because venom's command tree holds only the
+  application's own functions; List is the API a config command calls.
+  The source is attached through WithSource on New, Load or LoadSettings rather than
+  through Build's return values, so extensions, Execute and Build share one wiring point.

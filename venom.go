@@ -164,6 +164,10 @@ func (a *App) prepare(fns []interface{}) (*cobra.Command, *viper.Viper, string, 
 		return nil, nil, "", err
 	}
 
+	if err := loadAppSettings(&a.cfg, v, metas); err != nil {
+		return nil, nil, "", err
+	}
+
 	return root, v, version, nil
 }
 
