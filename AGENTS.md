@@ -28,8 +28,21 @@ reporting, troubleshooting).
   `cli.yass.yaml` — Yass v1 behavioral specs aligned with the implementation;
   `root.yass.yaml` is the entry point and the specs are the source of truth for
   intended behavior.
-- `script/` — scripts-to-rule-them-all. `.github/workflows/` — CI and
-  release.
+- `script/` — scripts-to-rule-them-all: `script/.harness` and the phase
+  stubs come from common-repo (via `common-repo/mise`); venom's own steps
+  are the drop-ins in `script/.<phase>/NN-name.sh`. `script/lint` and
+  `script/build` are venom-owned extras outside the harness.
+- `.common-repo.yaml` — consumes `common-repo/semantic-release`,
+  `common-repo/mise` and `common-repo/renovate`. Managed files (do not
+  hand-edit; change the upstream ref and run `common-repo apply`):
+  `release.yaml`, `conventional-commits.yaml`, `renovate.yaml`,
+  `.github/renovate-global.json`, `.common-repo/`, `cog.toml`,
+  `script/.harness`, the `script/` stubs, `script/.bootstrap/10-mise.sh`.
+  Merged (venom's content plus the upstream's): `.pre-commit-config.yaml`,
+  `pre-commit.yaml`. Venom-owned: `ci.yaml` and the other drop-ins.
+- `mise.toml` / `mise.lock` — the toolchain (Go, prek, cocogitto, yass,
+  common-repo); keep the Go pin in sync with `.go-version`. After changing
+  `mise.toml`, run `mise lock` and commit the lockfile.
 
 ## Required
 
@@ -39,30 +52,42 @@ reporting, troubleshooting).
 - Run `yass validate` and `yass lint` after changing any `.yass.yaml` file.
 - Keep `check-yaml --allow-multiple-documents` enabled; Yass files are
   multi-document streams.
-- Hooks run under `prek` (`script/bootstrap` installs them). The config uses
+- Hooks run under `prek` (`script/setup` installs them). The config uses
   prek's `repo: builtin`, so the Python `pre-commit` CLI cannot run it.
   Never `--no-verify`; fix the failure and commit again.
 - Conventional commits, enforced by the `conventional-pre-commit` commit-msg
   hook and the `Commits` CI job (`cog check --from-latest-tag`). On push to
-  `main`, `release.yml` re-runs Lint, Commits and Test, then `cog bump
-  --auto` tags and publishes a GitHub release: `fix:` patch, `feat:` minor,
-  `!` or `BREAKING CHANGE` major — the commit type sets the release.
-- `lint.yml`, `commits.yml` and `test.yml` run on pull requests (and via
-  `workflow_call` from the release), not on branch pushes.
+  `main`, `release.yaml` re-runs `ci.yaml`, then `cog bump --auto` tags
+  `vX.Y.Z` and publishes a GitHub release: `fix:` patch, `feat:` minor, `!`
+  or `BREAKING CHANGE` major — the commit type sets the release. Tags carry
+  the `v` prefix (`cog.toml`) so Go modules resolve them; tags before
+  `v0.5.2` are unprefixed and ignored by cog.
+- The `main` ruleset requires the `Commits`, `Pre-commit` and `Unit`
+  checks; keep those job names. `ci.yaml`, `pre-commit.yaml` and
+  `conventional-commits.yaml` run on pull requests (and `ci.yaml` via
+  `workflow_call` from the release), not on branch pushes. `ci.yaml`'s
+  `Validate` job fails when a managed file drifts from `common-repo apply`.
 - Regenerating `example/*/venom_gen.go` needs `venom` on `PATH`
   (`go install ./cmd/venom && go generate ./...`); no test checks that they
   are current.
 
 ## Test/build commands
 
-Prefer `script/*` over the raw commands they wrap:
+Prefer `script/*` over the raw commands they wrap. Install
+[mise](https://mise.jdx.dev) first; everything else comes from `mise.toml`.
 
 ```sh
-script/bootstrap   # go mod download && prek install
+script/bootstrap   # mise install --locked, go mod download
+script/setup       # bootstrap, then prek install (pre-commit + commit-msg)
+script/test        # yass validate + lint, go test ./..., gofmt + go vet
+script/cibuild     # what CI's Unit job runs (= script/test)
 script/lint        # prek run --all-files (gofmt, go vet, go build, hygiene)
-script/test        # go test ./...
 script/build       # go build ./... && go build -o bin/venom ./cmd/venom
+common-repo diff   # managed files vs .common-repo.yaml (CI Validate job)
 ```
+
+`script/test --only unit -- -run TestName` runs one drop-in and passes the
+arguments after `--` to it; `script/test --list` lists the drop-ins.
 
 ## Key libraries
 

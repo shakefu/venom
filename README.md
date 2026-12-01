@@ -213,15 +213,23 @@ func (e *ValidationError) ErrorCode() int  { return 2 }
 
 ## Installation
 
+Releases are tagged `vX.Y.Z` (see
+[Releases](https://github.com/shakefu/venom/releases)). Pin the generator
+and the library to the same version:
+
 ```bash
-go install github.com/shakefu/venom/cmd/venom@latest
+go install github.com/shakefu/venom/cmd/venom@vX.Y.Z
 ```
 
 Then in your project:
 
 ```bash
-go get github.com/shakefu/venom
+go get github.com/shakefu/venom@vX.Y.Z
 ```
+
+`@latest` resolves the newest `v` tag. Releases before `v0.5.2` were tagged
+without the `v` prefix, which Go modules cannot resolve; pin `v0.5.2` or
+later instead of a pseudo-version.
 
 ## Usage
 
