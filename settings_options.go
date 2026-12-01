@@ -70,12 +70,18 @@ func loadAppSettings(cfg *appConfig, v *viper.Viper, metas []*FuncMeta) (deferre
 	if reg == nil {
 		reg = defaultSettings
 	}
+	reg.loadMu.Lock()
+	defer reg.drain()
+	defer reg.loadMu.Unlock()
 	if err := reg.checkNames(cfg, metas); err != nil {
 		reg.setErr(err)
 		return nil, err
 	}
 	err := reg.load(cfg, v)
-	reg.setErr(err)
+	reg.mu.Lock()
+	reg.loadErr = err
+	reg.loaded = true // a deferred value error still counts as loaded
+	reg.mu.Unlock()
 	return err, nil
 }
 

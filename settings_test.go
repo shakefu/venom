@@ -1022,3 +1022,167 @@ func TestOneOf(t *testing.T) {
 		t.Errorf("OneOf(x) = %v", err)
 	}
 }
+
+// TestSettingsLoaded verifies settings@Settings.Loaded.
+func TestSettingsLoaded(t *testing.T) {
+	reg := NewSettings()
+	DefineSetting(reg, "n", SettingSpec[int]{})
+	if reg.Loaded() {
+		t.Fatal("new registry reports loaded")
+	}
+	t.Setenv("MYAPP_N", "x")
+	if err := reg.Load(opts(t)...); err == nil || reg.Loaded() {
+		t.Fatalf("failed Load: err=%v loaded=%v, want error and not loaded", err, reg.Loaded())
+	}
+	t.Setenv("MYAPP_N", "1")
+	if err := reg.Load(opts(t)...); err != nil || !reg.Loaded() {
+		t.Fatalf("Load: err=%v loaded=%v", err, reg.Loaded())
+	}
+	reg.Detach()
+	t.Setenv("MYAPP_N", "x")
+	_ = reg.Load(opts(t)...)
+	if !reg.Loaded() {
+		t.Error("Loaded reverted after Detach and a failed load")
+	}
+
+	// An App's preparation marks the registry loaded even when it defers
+	// a bad value.
+	app := NewSettings()
+	DefineSetting(app, "n", SettingSpec[int]{})
+	if _, _, err := New(WithName("myapp"), WithConfigPaths(t.TempDir()), WithSettings(app)).Build(); err != nil {
+		t.Fatal(err)
+	}
+	if !app.Loaded() || app.Err() == nil {
+		t.Fatalf("after Build with a bad env: loaded=%v err=%v", app.Loaded(), app.Err())
+	}
+	src := newFakeSource()
+	if err := app.EnsureLoaded(opts(t, WithSource(src))...); err != nil || src.subscribers() != 0 {
+		t.Fatalf("EnsureLoaded after App load: err=%v subscribers=%d, want a no-op", err, src.subscribers())
+	}
+}
+
+// TestSettingsEnsureLoaded verifies settings@Settings.EnsureLoaded: it
+// loads once, ignores later calls, and is race-free.
+func TestSettingsEnsureLoaded(t *testing.T) {
+	reg := NewSettings()
+	n := DefineSetting(reg, "n", SettingSpec[int]{})
+	t.Setenv("FIRST_N", "1")
+	t.Setenv("SECOND_N", "2")
+	if err := reg.EnsureLoaded(append(noConfig(t), WithName("first"))...); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.EnsureLoaded(append(noConfig(t), WithName("second"))...); err != nil {
+		t.Fatal(err)
+	}
+	if n.Get() != 1 || n.Info().Env != "FIRST_N" {
+		t.Fatalf("Get = %d env %s, want the first load to stand", n.Get(), n.Info().Env)
+	}
+
+	reg = NewSettings()
+	DefineSetting(reg, "n", SettingSpec[int]{})
+	srcs := make([]*fakeSource, 16)
+	var wg sync.WaitGroup
+	for i := range srcs {
+		srcs[i] = newFakeSource()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := reg.EnsureLoaded(opts(t, WithSource(srcs[i]))...); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	subscribed := 0
+	for _, s := range srcs {
+		subscribed += s.subscribers()
+	}
+	if subscribed != 1 {
+		t.Fatalf("%d sources subscribed, want exactly 1", subscribed)
+	}
+}
+
+// TestSettingOnChangeMayLoad verifies a callback delivered by a load can
+// itself call Load without deadlocking.
+func TestSettingOnChangeMayLoad(t *testing.T) {
+	reg := NewSettings()
+	n := DefineSetting(reg, "n", SettingSpec[int]{})
+	var calls atomic.Int32
+	n.OnChange(func(old, new int) {
+		if calls.Add(1) == 1 {
+			if err := reg.EnsureLoaded(opts(t)...); err != nil {
+				t.Error(err)
+			}
+			if err := reg.Load(opts(t)...); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	t.Setenv("MYAPP_N", "5")
+	done := make(chan struct{})
+	go func() { _ = reg.Load(opts(t)...); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Load from an OnChange callback deadlocked")
+	}
+	if n.Get() != 5 {
+		t.Errorf("Get = %d, want 5", n.Get())
+	}
+}
+
+// TestSettingSecretRedaction verifies settings@SecretRedaction in Info,
+// List, the source warning, load errors and Check, and that Get and
+// OnChange see real values.
+func TestSettingSecretRedaction(t *testing.T) {
+	reg := NewSettings()
+	token := DefineSetting(reg, "api.token", SettingSpec[string]{
+		Secret: true,
+		Validate: func(v string) error {
+			if strings.HasPrefix(v, "bad") {
+				return fmt.Errorf("token %q rejected", v)
+			}
+			return nil
+		},
+	})
+	pin := DefineSetting(reg, "pin", SettingSpec[int]{Secret: true, Default: 1234})
+	src := newFakeSource()
+	logger, buf, mu := captureLogger()
+	if err := reg.Load(opts(t, WithSource(src), WithLogger(logger))...); err != nil {
+		t.Fatal(err)
+	}
+	if info := token.Info(); info.Value != "" || info.Default != "" || !info.Secret {
+		t.Errorf("unset secret should stay visibly empty: %+v", info)
+	}
+	if info := pin.Info(); info.Default != "****" || info.Value != "****" {
+		t.Errorf("pin info = %+v, want redacted", info)
+	}
+	var seen string
+	token.OnChange(func(old, new string) { seen = new })
+	src.Set("myapp.api.token", "s3cret-value")
+	if token.Get() != "s3cret-value" || seen != "s3cret-value" {
+		t.Errorf("Get = %q, OnChange saw %q; want the real value", token.Get(), seen)
+	}
+	for _, info := range reg.List() {
+		if fmt.Sprint(info.Value) == "s3cret-value" || fmt.Sprint(info.Value) == "1234" {
+			t.Errorf("List leaked %s = %v", info.Key, info.Value)
+		}
+	}
+
+	src.Set("myapp.api.token", "bad-s3cret")
+	mu.Lock()
+	out := buf.String()
+	mu.Unlock()
+	if strings.Contains(out, "bad-s3cret") || !strings.Contains(out, "****") {
+		t.Errorf("warning leaked or lacks the marker:\n%s", out)
+	}
+	if err := reg.Check("api.token", "bad-candidate"); err == nil || strings.Contains(err.Error(), "bad-candidate") {
+		t.Errorf("Check error = %v, want redacted", err)
+	}
+
+	t.Setenv("MYAPP_PIN", "hunter2")
+	err := reg.Load(opts(t)...)
+	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "****") {
+		t.Errorf("load error = %v, want redacted", err)
+	}
+}
