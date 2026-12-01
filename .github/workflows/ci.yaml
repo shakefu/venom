@@ -1,0 +1,69 @@
+# CI for venom. release.yaml calls this workflow through workflow_call
+# before it releases. Job names matter: the main ruleset requires the
+# Pre-commit and Unit checks from here, and Commits from
+# conventional-commits.yaml. Every job installs the mise toolchain bundle
+# (mise.toml + mise.lock, cached by the mise action) — the same versions
+# script/bootstrap installs locally. The Unit job runs script/cibuild,
+# which runs script/test: the yass spec gates, go test, and gofmt/go vet.
+name: CI
+
+on:
+  workflow_call:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.number || 'main' }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The upstreams in .common-repo.yaml are public, so the CLI clones
+      # them anonymously — no token needed. The version is the mise.toml
+      # pin.
+      - name: Tools (mise)
+        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5
+      - name: Validate configuration
+        run: common-repo validate
+      # Exits 1 when a managed file differs from the result of
+      # `common-repo apply`.
+      - name: Check managed files
+        run: common-repo diff
+
+  # The release re-runs the hooks through this job (release.yaml calls
+  # only ci.yaml). Named Pre-commit because the main ruleset requires that
+  # check context and the chain's pre-commit.yaml reports Pre-Commit (its
+  # job name is upstream-owned); once the ruleset requires Pre-Commit this
+  # job can go back to Lint.
+  lint:
+    name: Pre-commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools (mise)
+        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5
+      - uses: j178/prek-action@44924fe9ef4a6f88253c4b6b1bf11c689d3ce53d # v3.1.0
+
+  unit:
+    name: Unit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools (mise)
+        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5
+      - name: Run tests
+        run: ./script/cibuild

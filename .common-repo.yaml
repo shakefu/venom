@@ -1,0 +1,42 @@
+# common-repo configuration — venom consumes the common-repo org upstreams
+# directly (no language baseline repo), the same way shakefu/toxin does:
+# semantic-release brings the cocogitto release pipeline and, transitively,
+# the conventional-commits PR check and the pre-commit baseline; mise brings
+# the bootstrap drop-in and, transitively, the scripts-to-rule-them-all
+# harness; renovate keeps every ref above current. The bot App behind
+# release and renovate is the shakefu bot: secrets BOT_CLIENT_ID /
+# BOT_PRIVATE_KEY.
+- repo:
+    url: https://github.com/common-repo/semantic-release
+    ref: v0.12.2
+    with:
+      # venom owns .github/workflows/ci.yaml — the Go toolchain, the yass
+      # spec gates and the job names the main ruleset requires (Pre-commit,
+      # Unit) are venom-specific.
+      - exclude:
+          - ".github/workflows/ci.yaml"
+      # Merge the chain's pre-commit baseline into venom's config by repo
+      # key instead of appending a second copy: the chain delivers
+      # common-repo/pre-commit through conventional-commits with
+      # append_unique, which would run the builtin hooks twice.
+      - yaml:
+          auto-merge: .pre-commit-config.yaml
+          array_mode: merge_by_key
+          key: repo
+      # The chain's pre-commit stub merges into venom's workflow by step
+      # name: without this the stub overwrites the file and loses the mise
+      # step (Go on PATH) that must precede prek.
+      - yaml:
+          auto-merge: .github/workflows/pre-commit.yaml
+          array_mode: merge_by_key
+          key: name
+- repo:
+    url: https://github.com/common-repo/renovate
+    ref: v0.2.2
+- repo:
+    url: https://github.com/common-repo/mise
+    ref: v0.1.0
+- template-vars:
+    GH_APP_ID_SECRET: BOT_CLIENT_ID
+    GH_APP_KEY_SECRET: BOT_PRIVATE_KEY
+    GH_APP_OWNER: shakefu
