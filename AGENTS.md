@@ -21,9 +21,13 @@ reporting, troubleshooting).
   `-update` flag, so edit the expected file by hand.
 - `cmd/venom/` — the `venom` binary; `venom generate [dir]` wraps
   `gen.Generate`.
-- `example/` — five runnable programs (`basic/`, `subcommands/`,
-  `extensions/`, `build/`, `settings/`; README "Documentation" describes them), each with
-  its `venom_gen.go` committed.
+- `example/` — seven runnable programs (`basic/`, `subcommands/`,
+  `extensions/`, `build/`, `settings/`, `livesource/`, `toxin/`; README
+  "Documentation" describes them), each with its `venom_gen.go` committed.
+  `toxin/` is a nested Go module (its own `go.mod`, `replace` to `../..`) so
+  venom's `go.mod` never requires toxin, which imports venom; root
+  `go build ./...` and `go vet ./...` skip it, so build it with
+  `cd example/toxin && go build ./...`.
 - `root.yass.yaml`, `runtime.yass.yaml`, `naming.yass.yaml`,
   `parameters.yass.yaml`, `generation.yass.yaml`, `registry.yass.yaml`,
   `cli.yass.yaml`, `settings.yass.yaml` — Yass v1 behavioral specs aligned with the implementation;
