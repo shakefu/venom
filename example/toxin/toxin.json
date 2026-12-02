@@ -1,0 +1,6 @@
+{
+  "toxin-example": {
+    "workers": 6,
+    "mode": "drain"
+  }
+}

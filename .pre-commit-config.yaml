@@ -27,6 +27,8 @@ repos:
   hooks:
   - id: go-fmt
   - id: go-vet
+    # example/toxin is a nested module; go vet it from its own directory.
+    exclude: ^example/toxin/
   - id: go-build
 - repo: https://github.com/compilerla/conventional-pre-commit
   rev: v3.6.0
