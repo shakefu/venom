@@ -5,11 +5,6 @@ import "github.com/shakefu/venom"
 
 func init() {
 	venom.Register(&venom.FuncMeta{
-		FullName:    "main.config",
-		CommandPath: []string{"config"},
-		Description: "show every setting, its value and where it came from",
-	})
-	venom.Register(&venom.FuncMeta{
 		FullName:    "main.run",
 		CommandPath: []string{"run"},
 		Description: "run with the current settings, following live changes",

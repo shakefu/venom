@@ -216,7 +216,8 @@ Settings are not flags (binding a setting to a flag is not supported yet).
 `WithCobra`/`WithViper` extensions, so a value an extension `Set`s in viper is
 used too. A value from the environment or config file that fails `Parse` or
 `Validate` fails the command when it runs, before the command function is
-called; `--help`, `--version`, `help`, `completion` and `man` still work, and
+called; `--help`, `--version`, `help`, `completion`, `man` and the built-in
+[`config` command](#the-config-command) still work, and
 `Build` still returns its artifacts (`Settings.Err()` reports the error to an
 embedder that never dispatches). Name collisions fail `Execute`/`Build`
 outright: a setting key that equals a flag name or has one as a dotted prefix,
@@ -456,6 +457,47 @@ rejected-source-value warning, and in load and `Check` errors. An empty or zero
 value is shown as it is, so an unset secret is still visible. `Get` and
 `OnChange` see the real value.
 
+### The config command
+
+`venom.WithConfigCommand("")` adds a built-in, read-only `config` command
+(pass a name to call it something else; off by default):
+
+```console
+$ myapp config               # or: myapp config list
+Config file: /home/me/.myapp.yaml
+Search paths: ., $HOME (config name .myapp)
+
+KEY            VALUE       FROM    ENV                  DESCRIPTION
+store.secret   ****        env     MYAPP_STORE_SECRET   store password
+worker.memory  1073741824  source  MYAPP_WORKER_MEMORY  memory limit per worker, e.g. 512MiB
+$ myapp config get worker.memory    # every name: env, config key, source key
+$ myapp config check role bogus     # Settings.Check; exits 1 with the error
+```
+
+Each subcommand takes `--json`. `KEY` may be a setting key or a source key.
+Values print as the declared type formats them (`worker.memory` above is an
+`int64`). In text, a cell holding a tab, newline or other control character is
+printed Go-quoted (`"a\tb"`) so each setting stays on one line; `--json` keeps
+the raw value. `Search paths` lists what venom configured (`WithConfigPaths`
+and `WithConfigName`, or their defaults); a directory an extension adds to
+viper directly is not listed, though `Config file` names the file viper
+actually read. Secrets are redacted as in `List`. Settings only: flags are not
+listed. The command never writes the config file or the source, and it runs
+even when a bad environment or config-file value blocks other commands: it
+then prints
+`Load error: …` above the values the registry holds (the defaults, if no load
+has succeeded). The name is trimmed and must be one command word; a name
+that equals another top-level command's name or alias fails
+`Execute`/`Build`. To extend it, for example with a `set` that writes to your
+store, find it from a `WithCobra` extension:
+
+```go
+venom.WithCobra(func(root *cobra.Command) error {
+	venom.ConfigCommand(root).AddCommand(setCmd)
+	return nil
+})
+```
+
 ### Loading once from a library
 
 `Loaded()` reports whether a load has applied to a registry: a successful
@@ -661,7 +703,7 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
   - [`subcommands/`](example/subcommands/) — underscore-named functions producing a command hierarchy (`serve_http` → `serve http`, `db_migrate` → `db migrate`)
   - [`extensions/`](example/extensions/) — `WithCobra` and `WithViper` hooks for hand-rolled subcommands and viper customisation
   - [`build/`](example/build/) — `App.Build` escape hatch for owning dispatch, composing with hand-rolled commands, or replacing fang
-  - [`settings/`](example/settings/) — settings that are not flags, a dynamic source, `OnChange`, and a `config` command built on `List`
+  - [`settings/`](example/settings/) — settings that are not flags, a dynamic source, `OnChange`, and the built-in `config` command (`WithConfigCommand`)
   - [`livesource/`](example/livesource/) — a setting changing without a restart: an in-memory source changed by a goroutine, a rejected value (warning, last good value kept), the fallback to the default, and a `List` of where each value came from
   - [`toxin/`](example/toxin/) — a [toxin](https://github.com/shakefu/toxin) `Config` as the dynamic source; a separate Go module (build and run it from its directory) that runs without etcd and says how to point it at one
 

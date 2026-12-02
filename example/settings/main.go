@@ -6,10 +6,18 @@
 // Source, and finally the declared default. Execute loads them before any
 // command runs; Get is lock-free and always returns the current value.
 //
-//	go run . config
+// WithConfigCommand adds venom's built-in, read-only config command, which
+// shows every setting, its value and the layer it came from:
+//
+//	go run . config                    # poll.interval comes from the source
+//	go run . config list --json
+//	go run . config get worker.memory  # every name the setting has
+//	go run . config check role bogus   # fails: not one of [host worker]
+//	go run . config check role worker
 //	SETTINGS_EXAMPLE_WORKER_MEMORY=2GiB go run . config
 //	SETTINGS_EXAMPLE_API_TOKEN=hunter2 go run . config   # shown as ****
-//	SETTINGS_EXAMPLE_ROLE=nope go run . run   # error when the command runs
+//	SETTINGS_EXAMPLE_ROLE=nope go run . run      # error when the command runs
+//	SETTINGS_EXAMPLE_ROLE=nope go run . config   # still works, shows the error
 package main
 
 import (
@@ -50,14 +58,6 @@ var (
 	})
 )
 
-// @cmd show every setting, its value and where it came from
-func config(ctx context.Context) error {
-	for _, s := range venom.DefaultSettings().List() {
-		fmt.Printf("%-14s %-12v %-8s %-34s %s\n", s.Key, s.Value, s.Layer, s.Env, s.Desc)
-	}
-	return nil
-}
-
 // @cmd run with the current settings, following live changes
 func run(ctx context.Context) error {
 	cancel := role.OnChange(func(old, new string) {
@@ -73,14 +73,17 @@ func run(ctx context.Context) error {
 	return nil
 }
 
-var demo = &mapSource{vals: map[string]any{}}
+// demo is an in-memory Source, seeded with one value so config shows a
+// setting that comes from the source.
+var demo = &mapSource{vals: map[string]any{"settings-example.poll.interval": "30s"}}
 
 func main() {
 	app := venom.New(
 		venom.WithName("settings-example"),
 		venom.WithSource(demo),
+		venom.WithConfigCommand(""), // the built-in config command
 	)
-	app.Execute(config, run)
+	app.Execute(run)
 }
 
 // parseBytes accepts a byte count with an optional KiB, MiB or GiB suffix.

@@ -16,7 +16,9 @@ reporting, troubleshooting).
   (`FuncMeta`, `ExitCoder`), `settings*.go` (non-flag settings, the
   `Source` dynamic layer, their options; spec `settings.yass.yaml`),
   `params_source.go` (command parameters read from the `Source` once per
-  dispatch, kept outside viper; spec `parameters@ParameterSource`).
+  dispatch, kept outside viper; spec `parameters@ParameterSource`),
+  `config_command.go` (the opt-in built-in `config` command,
+  `WithConfigCommand`/`ConfigCommand`; spec `settings@ConfigCommand`).
 - `gen/` — code generator: finds `venom.Execute()` and `App.Build()` calls,
   parses the comment annotations, writes `venom_gen.go`. Golden test in
   `gen/testdata/simple/` (`input.go` → `expected_gen.go`); there is no

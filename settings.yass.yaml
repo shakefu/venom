@@ -273,18 +273,100 @@ ERROR:
   USES: SettingErrors
 - WHEN: loading the registry fails for any other reason, such as a bad environment or config-file value
   MUST-NOT: fail preparation, so Build returns its artifacts and help, version and completion keep working
-- WHEN: loading the registry failed during preparation and cobra runs the root PersistentPreRunE for a command outside DeferredLoadExemptions
+- WHEN: loading the registry failed during preparation and cobra runs the root PersistentPreRunE for a command outside DeferredLoadExemptions and outside the built-in config command's subtree
   MUST: return the load error from that hook, so the command function never runs
   USES: DeferredLoadExemptions
 - WHEN: loading the registry failed during preparation and the executing command is in DeferredLoadExemptions
   MUST-NOT: return the load error
   USES: DeferredLoadExemptions
+- WHEN: loading the registry failed during preparation and the executing command is the built-in config command or a descendant of it
+  MUST-NOT: return the load error
+  SEE: ConfigCommand
 INVARIANT:
 - MUST: leave the load error available through Settings.Err for embedders that use Build without dispatching
   SEE: Settings.Err
 - MUST-NOT: change the replacer, keys, environment names or binding of existing flags
 - MUST-NOT: bind settings to command-line flags
   USES: SettingsDecisions
+---
+spec: ConfigCommand
+INPUT:
+- MUST: provide WithConfigCommand(name string) Option, which adds a built-in config command with that name to the root of every tree Execute or Build prepares
+- WHEN: the name given to WithConfigCommand is empty
+  MUST: name the command config
+- WHEN: no WithConfigCommand option is given
+  MUST-NOT: add a config command or change the command tree in any other way
+  USES: SettingsDecisions
+- MUST: accept the subcommands and arguments ConfigSubcommands catalogues
+  USES: ConfigSubcommands
+- MUST: accept a --json flag on the config command and on each of its subcommands that ConfigSubcommands catalogues
+- MUST: accept as KEY a full setting key, or the source key SettingNaming derives under the App's configuration when no full key matches
+  USES: SettingNaming
+- WHEN: the name given to WithConfigCommand is not empty
+  MUST: name the command by that name with leading and trailing white space removed
+RETURN:
+- WHEN: --json is absent
+  MUST: write the text form ConfigTextOutput describes to the command's standard output
+  USES: ConfigTextOutput
+- WHEN: --json is given
+  MUST: write one JSON document in the shape ConfigJSONOutput describes to the command's standard output
+  USES: ConfigJSONOutput
+- MUST: format default and current values by ConfigValueFormat
+  USES: ConfigValueFormat
+- MUST: report every setting of the registry WithSettings selects, with the key, type, description, default, value, layer and secret flag Settings.List reports for it
+  SEE: Settings.List
+- MUST: redact secret defaults and values exactly as Settings.List redacts them
+  USES: SecretRedaction
+- MUST: report each setting's environment name and source key as SettingNaming derives them under the App's configuration, including after a failed load
+  USES: SettingNaming
+- MUST: report the path of the config file the App's viper instance read, or that no config file was found
+- MUST: report the config name and the search paths venom configured on the App's viper instance from WithConfigName and WithConfigPaths, or their defaults
+  SEE: runtime@ConfigurationProcedure
+- WHEN: the registry's most recent load failed
+  MUST: report that load error alongside the settings, and return nil from bare config, list and get so the listing stays usable
+- MUST-NOT: report command parameters or flags, because this version reports settings only
+- WHEN: config check is given a VALUE that Settings.Check accepts for KEY
+  MUST: report that the value is accepted and return nil
+- MUST-NOT: list a search directory an extension added to the App's viper instance directly, because viper exposes no way to read its search paths
+- WHEN: --json is absent
+  MUST: keep each setting on one row of the list table and each field on one line of the get report, encoding every cell by ConfigValueFormat
+  USES: ConfigValueFormat
+ERROR:
+- WHEN: a top-level command built from the registered functions, including an intermediate placeholder, has the config command's name
+  MUST: fail preparation with the config_collision error, so Build returns nil artifacts and Execute prints the error and exits non-zero
+  USES: ConfigErrors
+- WHEN: the config command's name is a DeferredLoadExemptions entry
+  MUST: fail preparation with the config_collision error
+  USES: ConfigErrors
+- WHEN: after extensions run, the built-in config command is still a child of the root and another top-level command has the same name
+  MUST: fail preparation with the config_collision error
+  USES: ConfigErrors
+- WHEN: config get or config check is given a KEY that equals no full setting key and no source key SettingNaming derives under the App's configuration, including after a failed load
+  MUST: return an error wrapping ErrUnknownSetting
+- WHEN: Settings.Check rejects the VALUE given to config check
+  MUST: return that error, so the process exits non-zero
+- WHEN: config check fails and --json is given
+  MUST: write the check result with ok false and the error text to standard output before returning the error
+  USES: ConfigJSONOutput
+- WHEN: the config command or one of its subcommands receives an argument count other than ConfigSubcommands states
+  MUST: return cobra's argument error without writing a report
+  USES: ConfigSubcommands
+- WHEN: after extensions run, the built-in config command is still a child of the root and another top-level command has an alias equal to its name
+  MUST: fail preparation with the config_collision error
+  USES: ConfigErrors
+- WHEN: the name given to WithConfigCommand is not empty and, with leading and trailing white space removed, is empty, contains white space or a control character, or begins with a hyphen
+  MUST: fail preparation with the config_name_invalid error
+  USES: ConfigErrors
+SIDE-EFFECT:
+- MUST: add the config command to the root before WithCobra extensions run, so an extension can find it and add its own subcommands
+  SEE: runtime@AppPreparation
+- MUST-NOT: write any config file
+- MUST-NOT: write to the Source, set a viper value, or change a resolved setting value
+INVARIANT:
+- MUST: provide ConfigCommand(root *cobra.Command) *cobra.Command, returning the built-in config command among the root's direct children, or nil when there is none
+- WHEN: loading the registry failed during preparation and the executing command is the config command or a descendant of it, including a subcommand an extension added
+  MUST-NOT: return the load error from the root PersistentPreRunE
+- MUST: report only through the command's own standard output and returned errors, so it works under Execute and under a dispatched Build root
 ---
 design: SettingSpecFields
 type: catalog
@@ -416,6 +498,9 @@ content:
   WithAllowEmptyEnv:
     effect: call viper AllowEmptyEnv so an empty environment variable counts as set for flags and settings
     default: an empty environment variable counts as unset
+  WithConfigCommand:
+    effect: add the built-in read-only config command under the supplied name, config when the name is empty
+    default: no config command
 ---
 design: SettingInfoFields
 type: schema
@@ -482,6 +567,100 @@ content:
   man:
     origin: fang man-page command
 ---
+design: ConfigSubcommands
+type: catalog
+content:
+  config:
+    args: none
+    reports: the same report as config list
+  config list:
+    args: none
+    reports: every setting
+  config get:
+    args: KEY
+    reports: the one setting KEY names, with every name it has in each layer
+  config check:
+    args: KEY VALUE
+    reports: whether Settings.Check accepts VALUE, passed as a string, for KEY
+---
+design: ConfigTextOutput
+type: schema
+format: text
+content: |
+  Header, written by bare config, list and get, one line each:
+    Config file: PATH            the file the App's viper instance read
+    Config file: none found      when it read none
+    Search paths: P1, P2 (config name NAME)
+                                 the paths venom configured from WithConfigPaths in
+                                 order, or the defaults [".", "$HOME"], as written
+                                 before expansion; NAME is WithConfigName's name or
+                                 "." followed by the app name. A directory an
+                                 extension added to viper directly is not listed,
+                                 while PATH is whatever file viper read last.
+    Load error: TEXT             only when the registry's most recent load failed;
+                                 TEXT is the error text as it is, and spans several
+                                 lines when the load reported several errors
+  Then one empty line.
+  Bare config and list: an aligned table with the header row
+    KEY  VALUE  FROM  ENV  DESCRIPTION
+  and one row per setting sorted by key; FROM is the layer.
+  get: one aligned label and value per line, in this order:
+    Key, Env, Config key, Source key, Type, Description, Default, Value, From, Secret
+  check, when the value is accepted: the single line
+    KEY: value accepted
+  where KEY is the full setting key. A rejected check writes nothing to standard
+  output in text form; the returned error carries the reason.
+  Every table cell and get value is encoded as ConfigValueFormat's text cell, so no
+  cell holds a tab, newline or other control character.
+  Columns are aligned with text/tabwriter and padded by at least two spaces.
+---
+design: ConfigJSONOutput
+type: schema
+format: text
+content: |
+  Bare config and list write one object:
+    config_file   string, the path read, or "" when none was found
+    config_name   string
+    search_paths  array of strings, as ConfigTextOutput states them
+    load_error    string, or null when the most recent load succeeded
+    settings      array of setting objects sorted by key
+  get writes the same object with setting, one setting object, in place of settings.
+  A setting object:
+    key, env, config_key, source_key, type, description   strings
+    default, value   values formatted by ConfigValueFormat
+    layer            string, one of default, source, config, env or viper
+    secret           boolean
+  check writes one object:
+    key    string, the full setting key, or KEY as given when it names no setting
+    ok     boolean
+    error  string, present only when ok is false
+  Output is indented with two spaces and ends with a newline.
+---
+design: ConfigValueFormat
+type: algorithm
+content: |
+  Text form: an empty string is shown as "" in double quotes; every other value is
+  shown as fmt.Sprint formats it, then encoded as a text cell.
+  Text cell: a text that is not valid UTF-8 or holds a rune strconv.IsPrint rejects,
+  which includes tab, newline, carriage return, escape and every other control
+  character, is written as strconv.Quote returns it; any other text, including the
+  empty text of a cell that is not a value, is written unchanged. Keys, environment
+  names, config keys, source keys, types, descriptions and layers are text cells.
+  JSON form: a nil value, including a nil pointer of any type, is null. A value whose type implements json.Marshaler or
+  encoding.TextMarshaler is encoded by encoding/json. Otherwise a value implementing
+  fmt.Stringer, such as time.Duration, is encoded as the string String returns.
+  Otherwise the value is encoded as encoding/json encodes it, or as its fmt.Sprint
+  text when encoding/json cannot encode it.
+  A redacted value is the redaction marker string in both forms.
+---
+design: ConfigErrors
+type: catalog
+content:
+  config_collision:
+    message: "venom: config command %q collides with an existing command"
+  config_name_invalid:
+    message: "venom: config command name %q is not a single command word"
+---
 design: SecretRedaction
 type: algorithm
 content: |
@@ -515,8 +694,14 @@ content: |
   Binding a setting to a command-line flag is deferred. Flags are per command and bound
   only for the executing command; a settings-to-flag bridge needs a decision about
   which commands expose which settings.
-  No CLI subcommand is added, because venom's command tree holds only the
-  application's own functions; List is the API a config command calls.
+  The built-in config command is opt-in through WithConfigCommand, because venom's
+  command tree otherwise holds only the application's own functions and an existing
+  tree must not change. It is read-only and reports settings only; command parameters
+  may join the listing in a follow-up, tracked in shakefu/venom#46. It is added before WithCobra extensions
+  run and found with ConfigCommand, so an application extends it with commands that
+  write to its own store, such as a set subcommand. It is exempt from a deferred load
+  error, because a user debugging a bad value needs it, and it reports that error with
+  the values the registry holds instead.
   A library declares its settings with SettingSpec.Namespace, a field rather than a
   namespace handle because Go methods cannot take type parameters. Its names then
   stay the same under every host App and in its own CLI.
