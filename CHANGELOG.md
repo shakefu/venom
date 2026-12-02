@@ -2,6 +2,20 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.6.3 - 2026-12-02
+#### Bug Fixes
+- (**gen**) parse the go.mod module directive properly - (8c078be) - Jacob Alheid, *Claude Fable 5.2*
+- (**gen**) match functions only and process files in name order - (a6d22e7) - Jacob Alheid, *Claude Fable 5.2*
+- (**gen**) discover Execute and Build chained on venom.New - (7b574e5) - Jacob Alheid, *Claude Fable 5.2*
+- (**gen**) discover only venom Execute and Build calls - (c8dabe5) - Jacob Alheid, *Claude Fable 5.2*
+#### Documentation
+- note that a test now checks the generated examples - (5b0163c) - Jacob Alheid, *Claude Fable 5.2*
+#### Tests
+- (**gen**) check every example program against its committed output - (ec77cef) - Jacob Alheid
+- (**gen**) regenerate the example programs against committed output - (55cd9f4) - Jacob Alheid, *Claude Fable 5.2*
+
+- - -
+
 ## v0.6.2 - 2026-12-02
 #### Bug Fixes
 - (**command**) return an error for an unsupported positional type - (293dc9b) - Jacob Alheid, *Claude Fable 5.2*
