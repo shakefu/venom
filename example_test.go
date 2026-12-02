@@ -2,6 +2,7 @@ package venom_test
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/shakefu/venom"
 )
@@ -70,4 +71,76 @@ func ExampleExitCoder() {
 	}
 	// Output:
 	// 2
+}
+
+// mapSource is a minimal in-memory venom.Source for the examples.
+type mapSource struct {
+	mu   sync.Mutex
+	vals map[string]any
+	subs []func([]string)
+}
+
+func (m *mapSource) Lookup(key string) (any, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.vals[key]
+	return v, ok
+}
+
+func (m *mapSource) OnChange(fn func([]string)) func() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.subs = append(m.subs, fn)
+	return func() {}
+}
+
+// set changes the cached value (deleting it when v is nil) and notifies
+// subscribers, as a real store's watcher would.
+func (m *mapSource) set(key string, v any) {
+	m.mu.Lock()
+	if v == nil {
+		delete(m.vals, key)
+	} else {
+		m.vals[key] = v
+	}
+	subs := append([]func([]string){}, m.subs...)
+	m.mu.Unlock()
+	for _, fn := range subs {
+		fn([]string{key})
+	}
+}
+
+// yass: settings@Setting.Get::RETURN[1]#58fca463	MUST	return the setting's current resolved value
+// yass: settings@Setting.OnChange::SIDE-EFFECT[1]#1b4777e9	MUST	call every registered callback with the previous and new values after the new value is visible to Get
+// yass: settings@SourceUpdate::RETURN[1]#dff08167	MUST	re-resolve every setting whose source key is in the list by SettingPrecedence
+// yass: settings@SourceUpdate::SIDE-EFFECT[1]#57034144	MUST	fall back to the next layer, which is the default unless an environment or config-file value pins the setting
+func ExampleSetting_withSource() {
+	reg := venom.NewSettings()
+	workers := venom.DefineSetting(reg, "workers", venom.SettingSpec[int]{Default: 2})
+
+	// Source keys are "<app>.<key>": setting "workers" in app "myapp" reads
+	// "myapp.workers".
+	src := &mapSource{vals: map[string]any{"myapp.workers": 4}}
+	if err := reg.Load(venom.WithName("myapp"), venom.WithSource(src)); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(workers.Get(), workers.Info().Layer)
+
+	cancel := workers.OnChange(func(old, new int) {
+		fmt.Printf("OnChange: %d -> %d (Get=%d)\n", old, new, workers.Get())
+	})
+	defer cancel()
+
+	src.set("myapp.workers", "8") // text converts like an environment value
+	fmt.Println(workers.Get(), workers.Info().Layer)
+
+	src.set("myapp.workers", nil) // the source drops the key
+	fmt.Println(workers.Get(), workers.Info().Layer)
+	// Output:
+	// 4 source
+	// OnChange: 4 -> 8 (Get=8)
+	// 8 source
+	// OnChange: 8 -> 2 (Get=2)
+	// 2 default
 }
