@@ -47,10 +47,25 @@ reporting, troubleshooting).
 
 ## Required
 
+- Orient with the `yass` CLI before touching a spec or the code it governs:
+  `yass overview` (the project, the notation, the commands), then the
+  carried docs for your task, read whole. Implementing against existing
+  specs: `yass docs implementing`. Writing or changing a spec: the write
+  path `yass docs authoring`, `documents`, `obligations`, `references`,
+  `coverage`, in that order. Read one spec as its implementer holds it with
+  `yass query file@Name` (references resolved), `yass refs file@Name` for
+  what depends on it, `yass find PATTERN` to search obligations.
 - Behavior changes start in the relevant Yass spec: change the obligations,
-  then the code and tests, which cite Yass targets by name (`// ... implements
-  runtime@Version`; `TestBuildReturnsArtifacts verifies runtime@App.Build`).
-- Run `yass validate` and `yass lint` after changing any `.yass.yaml` file.
+  then the code and tests. A test cites each obligation it covers with the
+  line `yass cite file@Name` prints, pasted as a comment above the test
+  (`// yass: settings@Settings.List::RETURN[1]#7ec84d3d`); code may name its
+  target in prose (`// ... implements runtime@Version`). Older tests cite by
+  name only (`verifies runtime@App.Build`); refresh them with `yass cite`
+  lines when you touch them.
+- Run `yass validate`, `yass lint` and `yass citations` after changing any
+  `.yass.yaml` file or test citation; `yass citations` fails on a citation
+  whose obligation moved or was reworded, and `--missing` / `--coverage`
+  report what no test cites.
 - Keep `check-yaml --allow-multiple-documents` enabled; Yass files are
   multi-document streams.
 - Hooks run under `prek` (`script/setup` installs them). The config uses
