@@ -50,6 +50,9 @@ ERROR:
 - WHEN: settings collide with flags or with each other under the App's naming
   MUST: print that error once to standard error and exit with the code ExitCodePolicy selects
   SEE: settings@AppSettings
+- WHEN: the built-in config command's name is invalid or collides with another top-level command
+  MUST: print that error once to standard error and exit with the code ExitCodePolicy selects
+  SEE: settings@ConfigCommand
 - WHEN: a supplied value is not a function
   MUST: panic rather than print or exit
   CONFORMS: registry@MetadataLookup::ERROR
@@ -81,6 +84,9 @@ ERROR:
 - WHEN: settings collide with flags or with each other under the App's naming
   MUST: return a nil cobra root, a nil viper instance, and that error
   SEE: settings@AppSettings
+- WHEN: the built-in config command's name is invalid or collides with another top-level command
+  MUST: return a nil cobra root, a nil viper instance, and that error
+  SEE: settings@ConfigCommand
 - WHEN: a supplied value is not a function
   MUST: panic rather than return an error
   CONFORMS: registry@MetadataLookup::ERROR
@@ -229,17 +235,21 @@ type: procedure
 content: |
   1. Resolve every supplied function to registered metadata, aborting on the first error.
   2. Create a fresh viper instance and configure it, aborting on a config-file error.
-  3. Build a fresh cobra command tree using that viper instance.
+  3. Build a fresh cobra command tree using that viper instance. When WithConfigCommand
+     was given, add the built-in config command to the root, aborting when its name
+     is invalid or equals a top-level command's name or alias.
   4. Resolve the version and assign it to root.Version.
   5. Install PersistentPreRunE to bind the executing command's flags and environment
      values, then return nil. Preparation only installs the hook; binding happens
      when cobra runs it during dispatch, after extensions have been applied.
   6. Apply extensions in declaration order, aborting on the first callback error.
-     Then load the App's settings registry with the App configuration and this viper
-     instance, aborting on a name collision. Any other load error is kept, and the
-     hook installed in step 5 returns it for a command that is not help, version or
-     completion instead of nil. Otherwise, when the App has a Source, the hook resolves
-     the executing command's flag parameters from it before returning nil.
+     Then, when the config command was added, abort if another top-level command now
+     has its name as a name or alias. Then load the App's settings registry with the App
+     configuration and this viper instance, aborting on a name collision. Any other load
+     error is kept, and the hook installed in step 5 returns it for a command that is not
+     help, version, completion or the config command instead of nil. Otherwise, when the
+     App has a Source, the hook resolves the executing command's flag parameters from it
+     before returning nil.
   7. Return the root, viper instance, and resolved version.
   On every error path, return nil artifacts and an empty version to the caller of the
   preparation helper.

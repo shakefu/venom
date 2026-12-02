@@ -15,6 +15,7 @@ type settingsConfig struct {
 	sourcePrefix  *string
 	logger        *slog.Logger
 	allowEmptyEnv bool
+	configCommand string // WithConfigCommand; see config_command.go
 }
 
 // WithSettings selects the settings registry an App loads during Execute
