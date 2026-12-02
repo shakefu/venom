@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.6.2 - 2026-12-02
+#### Bug Fixes
+- (**command**) return an error for an unsupported positional type - (293dc9b) - Jacob Alheid, *Claude Fable 5.2*
+- (**command**) reject an unset required []string flag - (b4fd70f) - Jacob Alheid, *Claude Fable 5.2*
+- (**command**) merge a parent command into its placeholder - (2448c72) - Jacob Alheid, *Claude Fable 5.2*
+
+- - -
+
 ## v0.6.1 - 2026-12-02
 #### Bug Fixes
 - (**cli**) print venom command errors once without usage - (45051af) - Jacob Alheid, *Claude Fable 5.2*
