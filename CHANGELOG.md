@@ -2,6 +2,15 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.6.1 - 2026-12-02
+#### Bug Fixes
+- (**cli**) print venom command errors once without usage - (45051af) - Jacob Alheid, *Claude Fable 5.2*
+- (**registry**) panic with a venom message on Register(nil) - (160d9dd) - Jacob Alheid, *Claude Fable 5.2*
+- (**registry**) require variadic positional to be last at any position - (ada3df7) - Jacob Alheid, *Claude Fable 5.2*
+- (**runtime**) honour wrapped ExitCoder errors in exit code - (36aa10a) - Jacob Alheid, *Claude Fable 5.2*
+
+- - -
+
 ## v0.6.0 - 2026-12-01
 #### Features
 - secret settings and load-once registries - (79ce68a) - Jacob Alheid, *Claude Fable 5.2*
