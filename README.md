@@ -249,6 +249,119 @@ for _, s := range venom.DefaultSettings().List() {     // key, env name, type, d
 new value. Callbacks run one at a time, in order, and may call `Get`, `Check`
 and `List`.
 
+### Which value wins
+
+For a setting `workers` with `Default: 2` and `Validate` rejecting values
+below 1, in an app named `myapp` with a source attached:
+
+| You do this | `workers.Get()` returns | `Info().Layer` |
+|---|---|---|
+| Nothing | `2`, the default | `default` |
+| The source holds `myapp.workers: 4` at start | `4` | `source` |
+| The source changes it to `8` while the program runs | `8`, without a restart; `OnChange` fires `4 -> 8` | `source` |
+| The source changes it to `0`, which fails `Validate` | still `8`, the last good value; one warning is logged | `source` |
+| The source removes the key | `2`, back to the default; `OnChange` fires | `default` |
+| The config file says `workers: 6` | `6`, whatever the source holds; source changes are ignored | `config` |
+| `MYAPP_WORKERS=3` is set (with or without the config file) | `3`; the source cannot change it | `env` |
+| A `WithViper` extension calls `v.Set("workers", 5)` | `5`; the source cannot change it | `viper` |
+| You edit the config file, or call `os.Setenv`, while the program runs | no change until the next load (normally the next start) | unchanged |
+| The config file or the environment holds `0` | the command fails before it runs | — |
+
+An environment, config-file or viper value pins the setting for the life of
+the load: venom stops asking the source for it, so a source change neither
+changes the value nor fires `OnChange`. Remove the higher value and load again
+(restart) to hand the setting back to the source.
+
+### Names for one value
+
+One setting is read under a different name in each layer. For setting key
+`worker.memory` in an app named `myapp`, declared without and with
+`Namespace: "foo"` (see [Settings in a library](#settings-in-a-library)):
+
+| Where | App-relative setting | `Namespace: "foo"` |
+|---|---|---|
+| Setting key (`Key()`, `Check`, `List`) | `worker.memory` | `foo.worker.memory` |
+| Command-line flag | none: settings are not flags | none |
+| Environment variable | `MYAPP_WORKER_MEMORY` (prefix from `WithEnvPrefix`, default the app name upper-cased, `-` as `_`) | `FOO_WORKER_MEMORY`, under every app and prefix |
+| Config-file key | `worker.memory` (`worker:` / `  memory: 1GiB`) | `foo.worker.memory` (`foo:` / `  worker:` / `    memory: 1GiB`) |
+| Source key | `myapp.worker.memory` (prefix from `WithSourcePrefix`, default the app name; `WithSourcePrefix("")` gives `worker.memory`) | `foo.worker.memory`, under every app and prefix |
+
+`SettingSpec.SourceKey` replaces the source key in both columns. `List` and
+`Info` report every name a setting resolved to (`Key`, `Env`, `ConfigKey`,
+`SourceKey`), so a program can print them rather than derive them.
+
+### Read once, or live
+
+| Read once, when settings load | Live, while the program runs |
+|---|---|
+| Environment variables, the config file and values a `WithViper` extension set; their `Parse` and `Validate` | Source values: on every source notification venom calls `Lookup` for the reported keys, then converts, validates and stores the result |
+| Which source is attached, and the prefixes that name each setting | `Get`: lock-free, always the latest stored value, never calls the source |
+| | `OnChange`: runs after `Get` already returns the new value |
+
+Settings load during `Execute` or `Build` before any command runs, or when
+the program calls `Load`, `LoadSettings` or `EnsureLoaded`. A later `Load`
+reads the environment and the config file again and replaces the source
+subscription. Code that copies a value once (`n := workers.Get()` at startup)
+keeps that copy; call `Get` where the value is used, or react in `OnChange`.
+
+### When the source fails
+
+Venom never talks to the store behind a source. It sees only what `Lookup`
+returns from the source's own cache, so what happens depends on that cache:
+
+- **The store is unreachable.** Settings keep whatever the cache still
+  holds. A source that keeps its last known values through an outage keeps
+  the settings on them; a source that reports keys absent (`ok == false`)
+  sends those settings back to their defaults, the same as a removed key.
+  A source whose cache is still empty at start leaves settings at their
+  defaults until it notifies venom of the values.
+- **The source holds a value that fails `Parse` or `Validate`.** The setting
+  keeps its last good value and layer (at start, the default), `Get` never
+  returns the bad value, `OnChange` does not fire, and venom logs one
+  warning at `slog.LevelWarn` through `WithLogger` (default
+  `slog.Default()`), with the setting key, source key, value and error; a
+  secret's value is redacted. The same bad value notified again logs nothing
+  more; once the key resolves cleanly, a later bad value warns again.
+
+Contrast a bad environment or config-file value, which is a load error and
+fails the command. To refuse a bad value before it reaches the store, call
+`Settings.Check(key, value)` with the setting key or the source key.
+
+### Backing the source with a real store
+
+`Source` is two methods so that any configuration store can sit behind it. An
+etcd-backed source (or one over Consul, a database or a file watcher) must
+provide:
+
+- **A local cache that `Lookup` reads.** `Lookup` does no network I/O and
+  never waits on the store: venom calls it while holding its registry lock,
+  during a load and inside change notifications. It returns `ok == false`
+  only for a key the store does not hold, not for one it cannot reach right
+  now.
+- **Change notification through `OnChange`.** After the cache changes,
+  call every registered function with the source keys whose values were
+  added, changed or removed, from any goroutine. Venom calls `Lookup` from
+  inside that function, so do not hold a lock that `Lookup` needs while
+  calling it. Coalescing several changes into one call is fine; a change the
+  cache takes without a notification is never seen.
+- **Ideally, a warm cache before `Execute`.** Load the store's values (an
+  initial read of the prefix, then a watch from that revision) before the
+  app loads its settings, so the first `Get` already returns stored values
+  rather than defaults.
+
+Values may be of any dynamic type. The built-in conversions accept text
+(parsed like an environment value), `json.Number`, `bool` and numbers; give
+the setting a `Parse` function for anything else. The store maps source keys
+such as `myapp.worker.memory` onto its own key space, for example an etcd key
+under a prefix.
+
+[toxin](https://github.com/shakefu/toxin) is one such store: a
+`*toxin.Config` satisfies `Source` as it is, caching etcd (or, with no etcd
+configured, in-process values and JSON config files) and reporting changes
+through `OnChange`. [`example/toxin/`](example/toxin/) wires one to an app;
+it runs without etcd and says how to point it at one. Venom itself imports no
+store.
+
 ### Settings in a library
 
 An application's own settings take their names from the app (`MYAPP_…`,
@@ -491,6 +604,8 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
   - [`extensions/`](example/extensions/) — `WithCobra` and `WithViper` hooks for hand-rolled subcommands and viper customisation
   - [`build/`](example/build/) — `App.Build` escape hatch for owning dispatch, composing with hand-rolled commands, or replacing fang
   - [`settings/`](example/settings/) — settings that are not flags, a dynamic source, `OnChange`, and a `config` command built on `List`
+  - [`livesource/`](example/livesource/) — a setting changing without a restart: an in-memory source changed by a goroutine, a rejected value (warning, last good value kept), the fallback to the default, and a `List` of where each value came from
+  - [`toxin/`](example/toxin/) — a [toxin](https://github.com/shakefu/toxin) `Config` as the dynamic source; a separate Go module (build and run it from its directory) that runs without etcd and says how to point it at one
 
 <!-- AI-GENERATED -->
 ## Troubleshooting
