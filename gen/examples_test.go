@@ -10,7 +10,15 @@ import (
 // against the programs under example/: regenerating each one in a scratch
 // copy reproduces its committed venom_gen.go byte for byte.
 func TestGenerateMatchesCommittedExamples(t *testing.T) {
-	for _, name := range []string{"basic", "subcommands", "extensions", "build"} {
+	examples, err := os.ReadDir(filepath.Join("..", "example"))
+	if err != nil {
+		t.Fatalf("reading example/: %v", err)
+	}
+	for _, ex := range examples {
+		if !ex.IsDir() {
+			continue
+		}
+		name := ex.Name()
 		t.Run(name, func(t *testing.T) {
 			srcDir := filepath.Join("..", "example", name)
 			entries, err := os.ReadDir(srcDir)
