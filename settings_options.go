@@ -25,27 +25,30 @@ func WithSettings(s *Settings) Option {
 	}
 }
 
-// WithSource attaches src as the dynamic settings layer, below the config
-// file and above declared defaults. Each load subscribes to src and cancels
-// the previous subscription.
+// WithSource attaches src as the dynamic layer, below the config file and
+// above declared defaults, for settings and for the executing command's flag
+// parameters. Each settings load subscribes to src and cancels the previous
+// subscription; a command reads its parameters from src once, when it starts.
 func WithSource(src Source) Option {
 	return func(cfg *appConfig) {
 		cfg.settings.source = src
 	}
 }
 
-// WithSourcePrefix sets the prefix of derived source keys: setting key
-// "worker.memory" with prefix "myapp" reads source key
-// "myapp.worker.memory". An empty prefix reads the bare setting key. The
-// default prefix is the app name.
+// WithSourcePrefix sets the prefix of derived source keys for settings and
+// flag parameters: setting key "worker.memory" with prefix "myapp" reads
+// source key "myapp.worker.memory", and flag --port reads "myapp.port". An
+// empty prefix reads the bare setting key or flag name. The default prefix
+// is the app name.
 func WithSourcePrefix(prefix string) Option {
 	return func(cfg *appConfig) {
 		cfg.settings.sourcePrefix = &prefix
 	}
 }
 
-// WithLogger sets the logger that reports rejected source values. Nil means
-// slog.Default() at the time of logging.
+// WithLogger sets the logger that reports rejected source values of
+// settings and flag parameters. Nil means slog.Default() at the time of
+// logging.
 func WithLogger(l *slog.Logger) Option {
 	return func(cfg *appConfig) {
 		cfg.settings.logger = l

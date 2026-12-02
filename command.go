@@ -11,26 +11,55 @@ import (
 	"github.com/spf13/viper"
 )
 
+// sourcedValues returns the Source values kept for the executing command's
+// current dispatch, keyed by config key (see parameters@ParameterSource), or
+// nil when none were kept.
+type sourcedValues func(cmd *cobra.Command) map[string]any
+
 // buildCommandTree creates a root cobra.Command and attaches a sub-command for
 // each FuncMeta at the appropriate depth in the tree. Each sub-command's RunE
 // closure captures v so flag values are resolved from the given viper instance
-// at execution time.
-func buildCommandTree(appName string, metas []*FuncMeta, v *viper.Viper) *cobra.Command {
+// at execution time, and sourced (which may be nil) for Source values.
+func buildCommandTree(appName string, metas []*FuncMeta, v *viper.Viper, sourced sourcedValues) *cobra.Command {
 	root := &cobra.Command{
 		Use: appName,
 	}
 
 	for _, meta := range metas {
-		cmd := buildCommand(meta, v)
+		cmd := buildCommand(meta, v, sourced)
 		attachCommand(root, meta.CommandPath, cmd)
 	}
 
 	return root
 }
 
+// funcAnnotation marks an executable command with the FullName of the
+// function it runs, so the executing command's metadata is found even when
+// two registered functions share a command path.
+const funcAnnotation = "venom.func"
+
+// metaForCommand returns the metadata of the function cmd runs: the one its
+// funcAnnotation names, else the first with cmd's command path.
+func metaForCommand(cmd *cobra.Command, metas []*FuncMeta) *FuncMeta {
+	if name, ok := cmd.Annotations[funcAnnotation]; ok {
+		for _, m := range metas {
+			if m.FullName == name {
+				return m
+			}
+		}
+	}
+	cmdPath := buildCommandPath(cmd)
+	for _, m := range metas {
+		if pathsEqual(m.CommandPath, cmdPath) {
+			return m
+		}
+	}
+	return nil
+}
+
 // buildCommand creates a single cobra.Command from a FuncMeta. v is captured
 // in the RunE closure so flag values resolve from the given viper instance.
-func buildCommand(meta *FuncMeta, v *viper.Viper) *cobra.Command {
+func buildCommand(meta *FuncMeta, v *viper.Viper, sourced sourcedValues) *cobra.Command {
 	use := meta.CommandPath[len(meta.CommandPath)-1]
 	for _, pa := range meta.PositionalArgs {
 		switch pa.Cardinality {
@@ -44,9 +73,10 @@ func buildCommand(meta *FuncMeta, v *viper.Viper) *cobra.Command {
 	}
 
 	cmd := &cobra.Command{
-		Use:   use,
-		Short: meta.Description,
-		RunE:  makeRunFunc(meta, v),
+		Use:         use,
+		Short:       meta.Description,
+		RunE:        makeRunFunc(meta, v, sourced),
+		Annotations: map[string]string{funcAnnotation: meta.FullName},
 	}
 
 	if len(meta.PositionalArgs) > 0 {
@@ -202,11 +232,15 @@ func registerFlag(cmd *cobra.Command, p ParamMeta) {
 
 // makeRunFunc returns a RunE closure that reads flag values from the given
 // viper instance and invokes the underlying function via reflection.
-func makeRunFunc(meta *FuncMeta, v *viper.Viper) func(*cobra.Command, []string) error {
+func makeRunFunc(meta *FuncMeta, v *viper.Viper, sourced sourcedValues) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		if ctx == nil {
 			ctx = context.Background()
+		}
+		var kept map[string]any
+		if sourced != nil {
+			kept = sourced(cmd)
 		}
 
 		// Build argument list: first arg is always context.Context.
@@ -217,20 +251,26 @@ func makeRunFunc(meta *FuncMeta, v *viper.Viper) func(*cobra.Command, []string) 
 			key := flagToConfigKey(p.FlagName)
 			var val interface{}
 
-			switch p.Type {
-			case "string":
+			sv, fromSource := kept[key]
+			if fromSource && v.IsSet(key) {
+				fromSource = false // a higher layer set it after resolution
+			}
+			switch {
+			case fromSource:
+				val = sv // parameters@FlagValueResolution: Source below viper's set layers
+			case p.Type == "string":
 				val = v.GetString(key)
-			case "int":
+			case p.Type == "int":
 				val = v.GetInt(key)
-			case "int64":
+			case p.Type == "int64":
 				val = v.GetInt64(key)
-			case "float64":
+			case p.Type == "float64":
 				val = v.GetFloat64(key)
-			case "bool":
+			case p.Type == "bool":
 				val = v.GetBool(key)
-			case "[]string":
+			case p.Type == "[]string":
 				val = v.GetStringSlice(key)
-			case "time.Duration":
+			case p.Type == "time.Duration":
 				val = v.GetDuration(key)
 			default:
 				return fmt.Errorf("unsupported parameter type %q for flag %q", p.Type, p.FlagName)

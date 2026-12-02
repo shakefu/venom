@@ -89,7 +89,7 @@ func TestPositionalArgRuntimeResolution(t *testing.T) {
 			captured.more = nil
 
 			v := viper.New()
-			cmd := buildCommand(meta, v)
+			cmd := buildCommand(meta, v, nil)
 			cmd.SetContext(context.Background())
 
 			err := cmd.RunE(cmd, tt.args)
@@ -137,7 +137,7 @@ func TestPositionalArgZeroFallback(t *testing.T) {
 	}
 
 	v := viper.New()
-	cmd := buildCommand(meta, v)
+	cmd := buildCommand(meta, v, nil)
 	cmd.SetContext(context.Background())
 
 	if err := cmd.RunE(cmd, []string{}); err != nil {
@@ -182,7 +182,7 @@ func TestUnsupportedPositionalType(t *testing.T) {
 				},
 			}
 
-			cmd := buildCommand(meta, viper.New())
+			cmd := buildCommand(meta, viper.New(), nil)
 			cmd.SetContext(context.Background())
 
 			err := cmd.RunE(cmd, tc.args)

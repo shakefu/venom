@@ -133,10 +133,31 @@ Flag values are resolved from multiple sources in priority order:
 1. **CLI flag** — `--port 3000`
 2. **Environment variable** — `VENOM_EXAMPLE_PORT=3000`
 3. **Config file** — `.venom-example` (YAML, TOML, or JSON)
-4. **Default** — `@default` annotation value
-5. **Zero value** — type default (`0`, `""`, `false`)
+4. **Dynamic source** — key `venom-example.port`, only when the app has a `venom.Source` (`WithSource`)
+5. **Default** — `@default` annotation value
+6. **Zero value** — type default (`0`, `""`, `false`)
 
-> **Note:** Positional arguments (`@arg`) resolve from the command line only. They do not participate in environment variable, config file, or default resolution (except `@default` for optional args).
+When an app configures a `Source` (see [Dynamic source](#dynamic-source)), a
+parameter that no flag, environment variable or config file sets is looked up
+in the source under `<app>.<flag>`, the same key derivation settings use, so
+`WithSourcePrefix` applies the same way (`""` reads the bare flag name). Two
+commands with a same-named parameter share the key, as they already share the
+environment variable. The value is read once, from the source's cache, when the
+command starts, and is converted strictly like a setting's; the function gets a
+plain value, not a live one. A key the source lacks falls through to
+`@default`. A value that does not convert logs one warning and falls through
+to `@default`; the conversion failure itself does not stop the command, but
+normal `@required` validation still applies to the fallback. The warning
+includes the rejected value as is: command parameters cannot be marked secret
+yet, so it is not redacted. A non-zero source value satisfies `@required`.
+Only the executing command's parameters are looked up, and never for
+`--help`, `--version`, `help`, `completion` or `man`. Source values are kept
+for the one dispatch and never written into viper, so a value written with
+`Set` or `SetDefault`, by a `WithViper` extension or on the viper instance
+`Build` returns, outranks the source. This is a behaviour change for apps that
+already configure a `Source`: their command parameters now read it too.
+
+> **Note:** Positional arguments (`@arg`) resolve from the command line only. They do not participate in environment variable, config file, dynamic source, or default resolution (except `@default` for optional args).
 
 <!-- AI-GENERATED -->
 Environment variables are formed from the app name prefix and the flag name in
@@ -199,8 +220,12 @@ called; `--help`, `--version`, `help`, `completion` and `man` still work, and
 `Build` still returns its artifacts (`Settings.Err()` reports the error to an
 embedder that never dispatches). Name collisions fail `Execute`/`Build`
 outright: a setting key that equals a flag name or has one as a dotted prefix,
-or two settings, or a setting and a flag, that map to the same environment
-variable or source key under the app.
+two settings that map to the same environment variable or source key, or a
+setting and a flag that map to the same environment variable under the app.
+With a `Source` configured, a setting whose source key equals a flag's source
+key, or is a dotted prefix of it or has it as a dotted prefix (`myapp.port` and
+`myapp.port.max`), fails too; when a pair breaks several of these rules, the
+key and environment variable errors are reported first.
 
 Without `Parse`, `string`, `bool`, `int`, `int64`, `float64`, `time.Duration`
 (text with a unit, such as `30s`) and `[]string` (comma-separated text, or a
@@ -227,9 +252,10 @@ app := venom.New(
 )
 ```
 
-Venom calls `Lookup` only when it loads or when the source reports a change,
-then parses, validates and stores the result atomically, so `Get` never touches
-the source. When the source drops a key, the setting falls back to its default.
+For settings, venom calls `Lookup` only when it loads or when the source
+reports a change, then parses, validates and stores the result atomically, so
+`Get` never touches the source (command parameters also read it once when their
+command starts; see [Configuration resolution](#configuration-resolution)). When the source drops a key, the setting falls back to its default.
 A source value that fails `Parse` or `Validate` keeps the last good value and
 logs one warning per key and value. An environment or config-file value pins a
 setting: the source cannot change it. Per-setting `SettingSpec.SourceKey`
@@ -482,7 +508,7 @@ Positional arguments:
   - **Required** — `@arg @required` — must be provided
   - **Optional** — `@arg` — may be omitted (falls back to `@default` or zero value)
   - **Variadic** — `@arg` on a `[]string` parameter — collects all remaining arguments
-- Do **not** participate in environment variable or config file resolution
+- Do **not** participate in environment variable, config file or dynamic source resolution
 - Can coexist with flags on the same command
 
 Ordering rules:
@@ -572,6 +598,18 @@ app.Execute(serve, initProject)
 ```
 
 Callbacks fire after Venom completes its internal setup (env prefix, config paths, config file read, command tree, flag-binding hook installed) and before the CLI dispatches. Flags are bound to viper later, when cobra runs that `PersistentPreRunE` hook for the executing command, so callbacks see config-file and environment values but not flag bindings. A non-nil return aborts: `Execute` handles the error with its standard error exit policy; `Build` returns the error to the caller with no artifacts.
+
+A `WithCobra` callback that replaces `root.PersistentPreRunE` must call the previous hook, or flag binding, deferred settings errors and dynamic-source lookups for command parameters are lost:
+
+```go
+prev := root.PersistentPreRunE
+root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+	if err := prev(cmd, args); err != nil {
+		return err
+	}
+	return myHook(cmd, args)
+}
+```
 
 > If you call `v.Unmarshal(&cfg)` inside `WithViper`, remember that viper uses `mapstructure` tags, not `yaml` or `json`.
 

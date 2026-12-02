@@ -67,17 +67,8 @@ func setupViper(cfg *appConfig, v *viper.Viper) error {
 // command to the given viper instance. It finds the matching FuncMeta by
 // comparing command paths, then binds each parameter's flag and env var.
 func bindCommandFlags(cfg *appConfig, v *viper.Viper, cmd *cobra.Command, metas []*FuncMeta) {
-	// Build the command path from the executing command.
-	cmdPath := buildCommandPath(cmd)
-
-	// Find the matching FuncMeta.
-	var meta *FuncMeta
-	for _, m := range metas {
-		if pathsEqual(m.CommandPath, cmdPath) {
-			meta = m
-			break
-		}
-	}
+	// Find the FuncMeta of the function the executing command runs.
+	meta := metaForCommand(cmd, metas)
 	if meta == nil {
 		return
 	}

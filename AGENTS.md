@@ -14,7 +14,9 @@ reporting, troubleshooting).
   generated `init()`; panics on positional-arg invariant violations),
   `extension.go` (`WithCobra`/`WithViper`), `version.go`, `types.go`
   (`FuncMeta`, `ExitCoder`), `settings*.go` (non-flag settings, the
-  `Source` dynamic layer, their options; spec `settings.yass.yaml`).
+  `Source` dynamic layer, their options; spec `settings.yass.yaml`),
+  `params_source.go` (command parameters read from the `Source` once per
+  dispatch, kept outside viper; spec `parameters@ParameterSource`).
 - `gen/` — code generator: finds `venom.Execute()` and `App.Build()` calls,
   parses the comment annotations, writes `venom_gen.go`. Golden test in
   `gen/testdata/simple/` (`input.go` → `expected_gen.go`); there is no

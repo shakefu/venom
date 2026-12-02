@@ -95,6 +95,9 @@ RETURN:
   USES: ConfigurationProcedure
 - MUST: install a PersistentPreRunE hook that binds executing-command flags and environment values by FlagBindingProcedure when cobra runs it during dispatch
   USES: FlagBindingProcedure
+- WHEN: the App has a Source
+  MUST: resolve the executing command's flag parameters from the Source in that same PersistentPreRunE hook, after binding them
+  CONFORMS: parameters@ParameterSource
 - USES: naming@EnvironmentKeyDerivation
 ERROR:
 - WHEN: viper returns a config-file error other than viper.ConfigFileNotFoundError
@@ -235,7 +238,8 @@ content: |
      Then load the App's settings registry with the App configuration and this viper
      instance, aborting on a name collision. Any other load error is kept, and the
      hook installed in step 5 returns it for a command that is not help, version or
-     completion instead of nil.
+     completion instead of nil. Otherwise, when the App has a Source, the hook resolves
+     the executing command's flag parameters from it before returning nil.
   7. Return the root, viper instance, and resolved version.
   On every error path, return nil artifacts and an empty version to the caller of the
   preparation helper.

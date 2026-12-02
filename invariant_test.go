@@ -51,7 +51,7 @@ func TestUniqueShortFlags(t *testing.T) {
 			}
 
 			panicked := didPanic(func() {
-				buildCommand(meta, viper.New())
+				buildCommand(meta, viper.New(), nil)
 			})
 
 			if tt.shouldPanic && !panicked {
@@ -101,7 +101,7 @@ func TestUniqueFlagNames(t *testing.T) {
 			}
 
 			panicked := didPanic(func() {
-				buildCommand(meta, viper.New())
+				buildCommand(meta, viper.New(), nil)
 			})
 
 			if tt.shouldPanic && !panicked {
@@ -151,7 +151,7 @@ func TestContextNeverAFlag(t *testing.T) {
 				Func:        dummyFunc,
 			}
 
-			cmd := buildCommand(meta, viper.New())
+			cmd := buildCommand(meta, viper.New(), nil)
 
 			// No flag should have a context-related type.
 			cmd.Flags().VisitAll(func(f *pflag.Flag) {

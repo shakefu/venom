@@ -153,18 +153,23 @@ func (a *App) prepare(fns []interface{}) (*cobra.Command, *viper.Viper, string, 
 		return nil, nil, "", err
 	}
 
-	root := buildCommandTree(a.cfg.appName, metas, v)
+	cfg := a.cfg                             // capture for closure
+	params := newParamSource(&cfg, v, metas) // see parameters@ParameterSource
+	root := buildCommandTree(a.cfg.appName, metas, v, params.take)
 
 	version := effectiveVersion(a.cfg.version)
 	root.Version = version
 
 	// Bind viper to the executing command's flags just before each run.
-	cfg := a.cfg // capture for closure
 	// settingsErr is set below; see settings@AppSettings.
 	var settingsErr error
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		bindCommandFlags(&cfg, v, cmd, metas)
-		return settingsRunError(cmd, settingsErr)
+		if err := settingsRunError(cmd, settingsErr); err != nil {
+			return err
+		}
+		params.resolve(cmd)
+		return nil
 	}
 
 	if err := applyExtensions(a.cfg.extensions, root, v); err != nil {

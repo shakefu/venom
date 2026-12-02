@@ -15,10 +15,11 @@ import (
 	"github.com/spf13/viper"
 )
 
-// Source is an optional dynamic configuration layer for settings. It ranks
-// below the config file and above declared defaults. Venom imports no
-// implementation; any type with these two methods satisfies it. See
-// settings@Source in settings.yass.yaml.
+// Source is an optional dynamic configuration layer for settings and command
+// parameters. It ranks below the config file and above declared defaults and
+// @default annotations. Venom imports no implementation; any type with these
+// two methods satisfies it. See settings@Source in settings.yass.yaml and
+// parameters@ParameterSource in parameters.yass.yaml.
 type Source interface {
 	// Lookup returns the cached value for key. No network I/O, never blocks on the
 	// store, never writes a default. ok is false when the key is not in the cache.
@@ -574,7 +575,9 @@ func (s *Settings) List() []SettingInfo {
 // checkNames implements the name collision errors of settings@Settings.Load
 // and settings@AppSettings: under cfg's naming, no two settings may share an
 // environment name or source key, and no setting may collide with a flag of
-// metas by key, dotted prefix or environment name.
+// metas by key, dotted prefix or environment name. With a Source configured,
+// no setting's source key may equal a flag's or be a dotted prefix of one, or
+// have one as a dotted prefix.
 func (s *Settings) checkNames(cfg *appConfig, metas []*FuncMeta) error {
 	prefix := envPrefixFor(cfg)
 	s.mu.Lock()
@@ -600,6 +603,14 @@ func (s *Settings) checkNames(cfg *appConfig, metas []*FuncMeta) error {
 				}
 				if fe := flagToEnvVar(prefix, p.FlagName); fe == env {
 					return fmt.Errorf("venom: setting %q and flag %q share environment variable %q", key, p.FlagName, env)
+				}
+				if cfg.settings.source == nil {
+					continue
+				}
+				if fs := paramSourceKey(cfg, p.FlagName); fs == src {
+					return fmt.Errorf("venom: setting %q and flag %q share source key %q", key, p.FlagName, src)
+				} else if isKeyPrefix(fs, src) || isKeyPrefix(src, fs) {
+					return fmt.Errorf("venom: setting %q (source key %q) and flag %q (source key %q) overlap: one source key is a prefix of the other", key, src, p.FlagName, fs)
 				}
 			}
 		}

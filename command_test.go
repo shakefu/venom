@@ -69,7 +69,7 @@ func TestBuildCommandTree(t *testing.T) {
 		},
 	}
 
-	root := buildCommandTree("myapp", metas, viper.New())
+	root := buildCommandTree("myapp", metas, viper.New(), nil)
 
 	t.Run("root Use is appName", func(t *testing.T) {
 		if root.Use != "myapp" {
@@ -228,7 +228,7 @@ func TestCommandTreeRegistrationOrder(t *testing.T) {
 				metas = []*FuncMeta{serveTLS, serve}
 			}
 
-			root := buildCommandTree("app", metas, viper.New())
+			root := buildCommandTree("app", metas, viper.New(), nil)
 
 			var names []string
 			for _, c := range root.Commands() {
@@ -263,7 +263,7 @@ func TestBuildCommand(t *testing.T) {
 		Func:        testNoopCmd,
 	}
 
-	cmd := buildCommand(meta, viper.New())
+	cmd := buildCommand(meta, viper.New(), nil)
 
 	t.Run("Use is last path segment", func(t *testing.T) {
 		if cmd.Use != "tls" {
@@ -350,7 +350,7 @@ func TestMakeRunFunc(t *testing.T) {
 			Func:        testNoopCmd,
 		}
 
-		runE := makeRunFunc(meta, v)
+		runE := makeRunFunc(meta, v, nil)
 		cmd := &cobra.Command{Use: "noop"}
 		cmd.SetContext(context.Background())
 
@@ -370,7 +370,7 @@ func TestMakeRunFunc(t *testing.T) {
 			Func:        testErrorCmd,
 		}
 
-		runE := makeRunFunc(meta, v)
+		runE := makeRunFunc(meta, v, nil)
 		cmd := &cobra.Command{Use: "fail"}
 		cmd.SetContext(context.Background())
 
@@ -393,7 +393,7 @@ func TestMakeRunFunc(t *testing.T) {
 			Func:        testExitCodeCmd,
 		}
 
-		runE := makeRunFunc(meta, v)
+		runE := makeRunFunc(meta, v, nil)
 		cmd := &cobra.Command{Use: "exitcode"}
 		cmd.SetContext(context.Background())
 
@@ -430,13 +430,13 @@ func TestMakeRunFunc(t *testing.T) {
 			Func: testParamCmd,
 		}
 
-		cmd := buildCommand(meta, v)
+		cmd := buildCommand(meta, v, nil)
 		cmd.SetContext(context.Background())
 
 		// Bind flags to viper so makeRunFunc can read them.
 		v.BindPFlags(cmd.Flags())
 
-		runE := makeRunFunc(meta, v)
+		runE := makeRunFunc(meta, v, nil)
 		err := runE(cmd, nil)
 		if err != nil {
 			t.Fatalf("expected nil error, got %v", err)
@@ -457,11 +457,11 @@ func TestMakeRunFunc(t *testing.T) {
 			Func: testParamCmd,
 		}
 
-		cmd := buildCommand(meta, v)
+		cmd := buildCommand(meta, v, nil)
 		cmd.SetContext(context.Background())
 		v.BindPFlags(cmd.Flags())
 
-		runE := makeRunFunc(meta, v)
+		runE := makeRunFunc(meta, v, nil)
 		err := runE(cmd, nil)
 		if err == nil {
 			t.Fatal("expected error for missing required flag")
