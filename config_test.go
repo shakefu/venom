@@ -313,7 +313,7 @@ func TestRequiredFlagValidation(t *testing.T) {
 			Func: fn,
 		}
 
-		cmd := buildCommand(meta, v)
+		cmd := buildCommand(meta, v, nil)
 		root := &cobra.Command{Use: "testapp"}
 		root.AddCommand(cmd)
 
@@ -351,7 +351,7 @@ func TestRequiredFlagValidation(t *testing.T) {
 			Func: fn,
 		}
 
-		cmd := buildCommand(meta, v)
+		cmd := buildCommand(meta, v, nil)
 		root := &cobra.Command{Use: "testapp"}
 		root.AddCommand(cmd)
 
@@ -385,7 +385,7 @@ func TestRequiredFlagValidation(t *testing.T) {
 			},
 		}
 
-		cmd := buildCommand(meta, v)
+		cmd := buildCommand(meta, v, nil)
 		root := &cobra.Command{Use: "testapp"}
 		root.AddCommand(cmd)
 
@@ -424,7 +424,7 @@ func TestRequiredSliceFlagValidation(t *testing.T) {
 				return nil
 			},
 		}
-		cmd := buildCommand(meta, v)
+		cmd := buildCommand(meta, v, nil)
 		root := &cobra.Command{Use: "sliceapp"}
 		root.AddCommand(cmd)
 		return cfg, v, cmd, meta, &got

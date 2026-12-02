@@ -915,6 +915,8 @@ func TestSettingReloadReplacesSubscription(t *testing.T) {
 
 // TestSettingDefinedAfterLoad verifies a setting declared after a load
 // resolves from the attached source.
+//
+// yass: settings@Source::INVARIANT[4]#f0acc1cb
 func TestSettingDefinedAfterLoad(t *testing.T) {
 	reg := NewSettings()
 	src := newFakeSource()

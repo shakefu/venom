@@ -26,7 +26,8 @@ INVARIANT:
 - MUST-NOT: use viper's remote key-value provider or its watch loop for the dynamic layer
   USES: SettingsDecisions
 - MUST: rely on Lookup performing no network I/O and never blocking on the backing store
-- MUST: call Lookup only from inside a load or a change notification, never from Get
+- MUST: call Lookup only from inside a load, a change notification, the declaration of a setting on an already-loaded registry, or the parameter resolution of an executing command, never from Get
+  SEE: parameters@ParameterSource
 ---
 spec: DefineSetting
 INPUT:
@@ -258,6 +259,18 @@ ERROR:
 - WHEN: two settings derive the same environment name or source key under the App's configuration
   MUST: return that collision error from preparation
   SEE: Settings.Load
+- WHEN: a Source is configured and the source key of a flag parameter of any command passed to Execute or Build equals a setting's source key under the App's configuration
+  MUST: return the flag_source_collision error from preparation
+  USES: SettingErrors
+- WHEN: a Source is configured and, under the App's configuration, a flag parameter's source key is a dotted-path prefix of a setting's source key or a setting's source key is a dotted-path prefix of a flag parameter's source key
+  MUST: return the flag_source_prefix error from preparation
+  USES: SettingErrors
+- WHEN: one setting and one flag meet the conditions of more than one of flag_collision, flag_env_collision, flag_source_collision and flag_source_prefix
+  MUST: return only the first of those errors in that order
+  USES: SettingErrors
+- WHEN: no Source is configured
+  MUST-NOT: return a flag_source_collision or flag_source_prefix error, because an App that reads no source cannot be confused by them and checking would break apps that work today
+  USES: SettingErrors
 - WHEN: loading the registry fails for any other reason, such as a bad environment or config-file value
   MUST-NOT: fail preparation, so Build returns its artifacts and help, version and completion keep working
 - WHEN: loading the registry failed during preparation and cobra runs the root PersistentPreRunE for a command outside DeferredLoadExemptions
@@ -392,13 +405,13 @@ content:
     effect: the App loads the supplied registry instead of the package default
     default: the package default registry
   WithSource:
-    effect: attach the supplied Source as the dynamic layer at each load
+    effect: attach the supplied Source as the dynamic layer of settings at each load, and as the layer below the config file for the executing command's flag parameters
     default: no dynamic layer
   WithSourcePrefix:
-    effect: set the source prefix used to derive source keys, an empty string meaning none
+    effect: set the source prefix used to derive the source keys of settings and flag parameters, an empty string meaning none
     default: appName
   WithLogger:
-    effect: log rejected source values through the supplied logger
+    effect: log rejected source values of settings and flag parameters through the supplied logger
     default: slog.Default at the time of logging
   WithAllowEmptyEnv:
     effect: call viper AllowEmptyEnv so an empty environment variable counts as set for flags and settings
@@ -446,6 +459,10 @@ content:
     message: "venom: setting %q collides with flag %q"
   flag_env_collision:
     message: "venom: setting %q and flag %q share environment variable %q"
+  flag_source_collision:
+    message: "venom: setting %q and flag %q share source key %q"
+  flag_source_prefix:
+    message: "venom: setting %q (source key %q) and flag %q (source key %q) overlap: one source key is a prefix of the other"
   name_env_collision:
     message: "venom: settings %q and %q share environment variable %q"
   name_source_collision:
