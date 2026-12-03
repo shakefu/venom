@@ -117,7 +117,7 @@ ERROR:
 - WHEN: Validate rejects the converted value
   MUST: return that error, wrapped with the setting key
 - WHEN: the setting is secret and the value is rejected
-  MUST: redact the value's text in the returned error
+  MUST: return the redacted error in place of the rejecting error, wrapped with the setting key
   USES: SecretRedaction
 INVARIANT:
 - MUST-NOT: change any resolved value, warning state, or callback
@@ -144,7 +144,7 @@ ERROR:
 - WHEN: an environment or config-file value fails conversion or validation
   MUST: return an error naming the setting key, the layer and the cause, joining one such error per failing setting
 - WHEN: a secret setting's environment or config-file value fails conversion or validation
-  MUST: replace every occurrence of the raw value's text in the cause with the redaction marker
+  MUST: report the redacted error in place of the cause
   USES: SecretRedaction
 - WHEN: Load returns an error
   MUST-NOT: change any resolved value or the attached source
@@ -668,9 +668,12 @@ content: |
   A value is redacted by replacing it with the marker as a string, unless it is the
   zero value of its type or an empty string, slice or map, which is reported as it is so
   an unset secret stays visible.
-  Text is redacted by replacing every occurrence of fmt.Sprint of the raw value with the
-  marker, when that text is nonempty. Redacted errors keep their message shape and
-  do not unwrap to the original error.
+  An error that rejects a secret value is redacted by replacing its whole message with
+  the text "invalid value for T (redacted)", where T is the setting's type as the
+  SettingInfo Type field reports it. No text of the rejecting error is kept, because a
+  conversion, Parse or Validate error may quote, escape or split the value. The
+  redacted error does not unwrap to the rejecting error. The text around it, such as
+  the setting key and the layer, is kept.
   Get and OnChange see real values.
 ---
 design: SettingsDecisions

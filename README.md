@@ -452,10 +452,12 @@ with `venom.WithSettings(reg)` or load it with `reg.Load(opts...)`.
 
 ### Secrets
 
-`SettingSpec.Secret: true` redacts the value as `****` in `List`/`Info`, in the
-rejected-source-value warning, and in load and `Check` errors. An empty or zero
-value is shown as it is, so an unset secret is still visible. `Get` and
-`OnChange` see the real value.
+`SettingSpec.Secret: true` redacts the value as `****` in `List`/`Info` and in
+the rejected-source-value warning. In that warning and in load and `Check`
+errors, the conversion or validation error is replaced as a whole by
+`invalid value for T (redacted)` (T the setting's type), since its text could
+quote or split the value. An empty or zero value is shown as it is, so an unset
+secret is still visible. `Get` and `OnChange` see the real value.
 
 ### The config command
 

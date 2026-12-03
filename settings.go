@@ -344,7 +344,7 @@ func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
 		}
 		conv, err := e.convert(raw)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("venom: setting %q from %s: %w", key, layer, e.base().redactErr(raw, err)))
+			errs = append(errs, fmt.Errorf("venom: setting %q from %s: %w", key, layer, e.base().redactErr(err)))
 			continue
 		}
 		statics[key] = &staticVal{value: conv, layer: layer}
@@ -486,7 +486,7 @@ func (s *Settings) warnLocked(b *settingBase, raw any, err error) {
 		logger = slog.Default()
 	}
 	logger.Warn("venom: rejected source value; keeping last good value",
-		"setting", b.key, "source_key", b.sourceKey, "value", b.redact(raw), "error", b.redactErr(raw, err))
+		"setting", b.key, "source_key", b.sourceKey, "value", b.redact(raw), "error", b.redactErr(err))
 }
 
 // unlockAndNotify releases s.mu and delivers pending OnChange callbacks in
@@ -555,7 +555,7 @@ func (s *Settings) Check(key string, value any) error {
 		return fmt.Errorf("%w %q", ErrUnknownSetting, key)
 	}
 	if _, err := e.convert(value); err != nil {
-		return fmt.Errorf("venom: setting %q: %w", e.base().key, e.base().redactErr(value, err))
+		return fmt.Errorf("venom: setting %q: %w", e.base().key, e.base().redactErr(err))
 	}
 	return nil
 }
@@ -697,16 +697,14 @@ func (b *settingBase) redact(v any) any {
 	return redactionMarker
 }
 
-// redactErr implements text redaction of settings@SecretRedaction.
-func (b *settingBase) redactErr(raw any, err error) error {
+// redactErr implements error redaction of settings@SecretRedaction: for a
+// secret setting it drops err's text entirely, since a conversion, Parse or
+// Validate error may quote, escape or split the value.
+func (b *settingBase) redactErr(err error) error {
 	if !b.secret || err == nil {
 		return err
 	}
-	text := fmt.Sprint(raw)
-	if text == "" {
-		return err
-	}
-	return redactedError(strings.ReplaceAll(err.Error(), text, redactionMarker))
+	return redactedError(fmt.Sprintf("invalid value for %s (redacted)", b.typeName))
 }
 
 // redactedError is an error message with secret text removed; it does not
@@ -788,7 +786,7 @@ func (st *Setting[T]) Key() string { return st.key }
 // applying it.
 func (st *Setting[T]) Check(value any) error {
 	if _, err := st.convertT(value); err != nil {
-		return fmt.Errorf("venom: setting %q: %w", st.key, st.redactErr(value, err))
+		return fmt.Errorf("venom: setting %q: %w", st.key, st.redactErr(err))
 	}
 	return nil
 }
