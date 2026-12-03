@@ -1,7 +1,9 @@
 package venom_test
 
 import (
+	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/shakefu/venom"
@@ -156,4 +158,73 @@ func ExampleSetting_withSource() {
 	// 8 source
 	// OnChange: 8 -> 2 (Get=2)
 	// 2 default
+}
+
+// exampleDeploy has a plain parameter, region, read once when the command
+// starts, and a live parameter, batch, that follows the source while the
+// command runs. The source changes both mid-run.
+func exampleDeploy(ctx context.Context, region string, batch *venom.Setting[int]) error {
+	cancel := batch.OnChange(func(old, new int) { fmt.Printf("  OnChange: batch %d -> %d\n", old, new) })
+	defer cancel()
+	fmt.Printf("region=%s batch=%d (%s)\n", region, batch.Get(), batch.Info().Layer)
+	exampleSrc.set("myapp.region", "us")
+	exampleSrc.set("myapp.batch", batch.Get()+10)
+	fmt.Printf("region=%s batch=%d (%s)\n", region, batch.Get(), batch.Info().Layer)
+	return nil
+}
+
+// exampleSrc is the source ExampleSetting_liveParameter attaches.
+var exampleSrc *mapSource
+
+func init() {
+	// What venom generate writes for exampleDeploy:
+	//
+	//	region string,              // @default local
+	//	batch *venom.Setting[int],  // @default 1 @desc "items per batch"
+	venom.Register(&venom.FuncMeta{
+		FullName:    "github.com/shakefu/venom_test.exampleDeploy",
+		CommandPath: []string{"deploy"},
+		Params: []venom.ParamMeta{
+			{Name: "region", Type: "string", FlagName: "region", Default: "local"},
+			{Name: "batch", Type: "int", FlagName: "batch", Default: "1", Desc: "items per batch", Live: true},
+		},
+	})
+}
+
+// yass: parameters@ParameterSource::RETURN[1]#a2cb30ca	MUST	resolve that command's flag parameters by ParameterSourceResolution, once per dispatch, before the command function is invoked
+// yass: parameters@ParameterSource::RETURN[2]#485c1887	MUST	hand the command function the converted value as a plain value that later source changes do not alter
+// yass: parameters@ParameterSource::RETURN[5]#fca48660	MUST-NOT	hand the command function a Source value kept by an earlier dispatch
+// yass: parameters@LiveParameter::RETURN[3]#28bde6a4	MUST	pass the command function the *Setting[T] handle of the setting the parameter declares, where T is the Go type Type names
+// yass: parameters@LiveParameter::RETURN[5]#5c93559a	MUST	resolve the handle's value by SettingPrecedence with the flag layer LiveFlagPin defines ranked above every other layer
+// yass: parameters@LiveParameter::SIDE-EFFECT[1]#7cb64bc6	MUST	pin the setting to the flag's value by LiveFlagPin
+// yass: parameters@LiveParameter::SIDE-EFFECT[2]#f892b000	MUST-NOT	change its value or fire OnChange on a source notification, a later load or Detach
+// yass: parameters@LiveParameter::SIDE-EFFECT[3]#1e25ce66	MUST	make the new value visible to Get and fire OnChange
+// yass: parameters@LiveParameter::INVARIANT[1]#9b8c836a	MUST	use the flag name unchanged as the setting key, so the setting's environment name, config-file key and source key are the flag's
+func ExampleSetting_liveParameter() {
+	exampleSrc = &mapSource{vals: map[string]any{"myapp.region": "eu", "myapp.batch": 10}}
+	root, _, err := venom.New(
+		venom.WithName("myapp"),
+		venom.WithConfigName(".venom-example-none"), // no config file
+		venom.WithSettings(venom.NewSettings()),
+		venom.WithSource(exampleSrc),
+	).Build(exampleDeploy)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	for _, args := range [][]string{{"deploy"}, {"deploy", "--batch", "5"}} {
+		fmt.Println("$ myapp", strings.Join(args, " "))
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			fmt.Println(err)
+		}
+	}
+	// Output:
+	// $ myapp deploy
+	// region=eu batch=10 (source)
+	//   OnChange: batch 10 -> 20
+	// region=eu batch=20 (source)
+	// $ myapp deploy --batch 5
+	// region=us batch=5 (flag)
+	// region=us batch=5 (flag)
 }
