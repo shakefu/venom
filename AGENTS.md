@@ -88,8 +88,10 @@ reporting, troubleshooting).
   `workflow_call` from the release), not on branch pushes. `ci.yaml`'s
   `Validate` job fails when a managed file drifts from `common-repo apply`.
 - Regenerating `example/*/venom_gen.go` needs `venom` on `PATH`
-  (`go install ./cmd/venom && go generate ./...`); `gen/examples_test.go`
-  fails when they are not current.
+  (`go install ./cmd/venom && go generate ./...`, then
+  `(cd example/toxin && go generate ./...)`, since the root `go generate`
+  skips the nested module); `gen/examples_test.go` fails when they are not
+  current.
 
 ## Test/build commands
 
@@ -99,7 +101,8 @@ Prefer `script/*` over the raw commands they wrap. Install
 ```sh
 script/bootstrap   # mise install --locked, go mod download
 script/setup       # bootstrap, then prek install (pre-commit + commit-msg)
-script/test        # yass validate + lint, go test ./..., gofmt + go vet
+script/test        # yass validate + lint, go test ./..., gofmt + go vet,
+                   # and (40-nested) build, vet and test each nested module
 script/cibuild     # what CI's Unit job runs (= script/test)
 script/lint        # prek run --all-files (gofmt, go vet, go build, hygiene)
 script/build       # go build ./... && go build -o bin/venom ./cmd/venom
