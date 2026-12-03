@@ -3,8 +3,9 @@
 Go CLI framework: annotated functions become cobra commands, their parameters
 become flags, and `@arg` parameters become positional arguments. `README.md`
 is the user guide (annotations, supported types, naming, configuration
-resolution, positional args, exit codes, extension hooks, `Build`, version
-reporting, troubleshooting).
+resolution; settings, live parameters, the dynamic source and the config
+command, with a "which do I use" table; positional args, exit codes,
+extension hooks, `Build`, version reporting, troubleshooting).
 
 - Root package `venom` (`github.com/shakefu/venom`) — the runtime: `venom.go`
   (options, `App.Execute`/`App.Build`), `command.go` (cobra tree, flag
@@ -30,6 +31,8 @@ reporting, troubleshooting).
 - `example/` — seven runnable programs (`basic/`, `subcommands/`,
   `extensions/`, `build/`, `settings/`, `livesource/`, `toxin/`; README
   "Documentation" describes them), each with its `venom_gen.go` committed.
+  `livesource/` shows a setting, a plain parameter and a live parameter
+  reading one in-memory source, plus the built-in config command.
   `toxin/` is a nested Go module (its own `go.mod`, `replace` to `../..`) so
   venom's `go.mod` never requires toxin, which imports venom; root
   `go build ./...` and `go vet ./...` skip it, so build it with
