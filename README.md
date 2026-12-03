@@ -252,15 +252,17 @@ and `List`.
 ### Which value wins
 
 For a setting `workers` with `Default: 2` and `Validate` rejecting values
-below 1, in an app named `myapp` with a source attached:
+below 1, in an app named `myapp` with a source attached. Steps 1 to 4 are one
+sequence over a single run with only the source set; every other row starts
+from scratch:
 
 | You do this | `workers.Get()` returns | `Info().Layer` |
 |---|---|---|
 | Nothing | `2`, the default | `default` |
-| The source holds `myapp.workers: 4` at start | `4` | `source` |
-| The source changes it to `8` while the program runs | `8`, without a restart; `OnChange` fires `4 -> 8` | `source` |
-| The source changes it to `0`, which fails `Validate` | still `8`, the last good value; one warning is logged | `source` |
-| The source removes the key | `2`, back to the default; `OnChange` fires | `default` |
+| Step 1: the source holds `myapp.workers: 4` at start | `4` | `source` |
+| Step 2: the source then changes it to `8` while the program runs | `8`, without a restart; `OnChange` fires `4 -> 8` | `source` |
+| Step 3: the source then changes it to `0`, which fails `Validate` | still `8`, the last good value from step 2; one warning is logged | `source` |
+| Step 4: the source then removes the key | `2`, back to the default; `OnChange` fires `8 -> 2` | `default` |
 | The config file says `workers: 6` | `6`, whatever the source holds; source changes are ignored | `config` |
 | `MYAPP_WORKERS=3` is set (with or without the config file) | `3`; the source cannot change it | `env` |
 | A `WithViper` extension calls `v.Set("workers", 5)` | `5`; the source cannot change it | `viper` |
@@ -269,8 +271,9 @@ below 1, in an app named `myapp` with a source attached:
 
 An environment, config-file or viper value pins the setting for the life of
 the load: venom stops asking the source for it, so a source change neither
-changes the value nor fires `OnChange`. Remove the higher value and load again
-(restart) to hand the setting back to the source.
+changes the value nor fires `OnChange`. Remove the higher value (for a
+`WithViper` row, the extension's `Set` call itself, which pins the value again
+on every load) and load again (restart) to hand the setting back to the source.
 
 ### Names for one value
 
@@ -320,7 +323,7 @@ returns from the source's own cache, so what happens depends on that cache:
   returns the bad value, `OnChange` does not fire, and venom logs one
   warning at `slog.LevelWarn` through `WithLogger` (default
   `slog.Default()`), with the setting key, source key, value and error; a
-  secret's value is redacted. The same bad value notified again logs nothing
+  secret's value and error text are redacted. The same bad value notified again logs nothing
   more; once the key resolves cleanly, a later bad value warns again.
 
 Contrast a bad environment or config-file value, which is a load error and
@@ -335,9 +338,10 @@ provide:
 
 - **A local cache that `Lookup` reads.** `Lookup` does no network I/O and
   never waits on the store: venom calls it while holding its registry lock,
-  during a load and inside change notifications. It returns `ok == false`
-  only for a key the store does not hold, not for one it cannot reach right
-  now.
+  during a load and inside change notifications. `ok == false` means the key
+  is absent from the source's local cache, and venom treats that like a
+  removed key: the setting goes back to its default. So keep last known
+  values in the cache through an outage rather than clearing them.
 - **Change notification through `OnChange`.** After the cache changes,
   call every registered function with the source keys whose values were
   added, changed or removed, from any goroutine. Venom calls `Lookup` from
@@ -347,20 +351,36 @@ provide:
 - **Ideally, a warm cache before `Execute`.** Load the store's values (an
   initial read of the prefix, then a watch from that revision) before the
   app loads its settings, so the first `Get` already returns stored values
-  rather than defaults.
+  rather than defaults. The trade-off: a load before `Execute` runs on every
+  invocation, `--help` and `--version` included, so an unreachable store
+  delays all of them until the store's own dial or request timeout gives up.
+  Venom has no hook to load only for commands that read settings.
 
 Values may be of any dynamic type. The built-in conversions accept text
-(parsed like an environment value), `json.Number`, `bool` and numbers; give
-the setting a `Parse` function for anything else. The store maps source keys
+(parsed like an environment value), `json.Number`, `bool`, numbers,
+`time.Duration`, and `[]string` or `[]any` of strings, for the types listed
+under [Settings](#settings); give the setting a `Parse` function for anything
+else. The store maps source keys
 such as `myapp.worker.memory` onto its own key space, for example an etcd key
 under a prefix.
 
 [toxin](https://github.com/shakefu/toxin) is one such store: a
-`*toxin.Config` satisfies `Source` as it is, caching etcd (or, with no etcd
+`*toxin.Config` has the two methods, caching etcd (or, with no etcd
 configured, in-process values and JSON config files) and reporting changes
 through `OnChange`. [`example/toxin/`](example/toxin/) wires one to an app;
 it runs without etcd and says how to point it at one. Venom itself imports no
 store.
+
+As of toxin v0.5.0, its `Lookup` reads only the cache: a key missing from a
+cold cache (no `Load` yet, or a `Load` that could not reach etcd) returns
+absent and schedules a background read whose result arrives later through
+`OnChange`. A long-running program converges on the stored values; a short
+CLI run can finish on defaults first. A bounded wait for a warm cache is open
+work: a snapshot load with a bounded `Ready` in toxin
+([shakefu/toxin#26](https://github.com/shakefu/toxin/issues/26)) and an
+optional `Ready` on a `Source`
+([shakefu/venom#44](https://github.com/shakefu/venom/issues/44)), both
+proposed, not accepted.
 
 ### Settings in a library
 
