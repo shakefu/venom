@@ -1133,6 +1133,9 @@ func TestSettingOnChangeMayLoad(t *testing.T) {
 	}
 }
 
+// yass: settings@Settings.Load::ERROR[6]#cc8d6d3a
+// yass: settings@Settings.Check::ERROR[4]#8ef7b4cc
+// yass: settings@SourceUpdate::ERROR[3]#8a23116f
 // TestSettingSecretRedaction verifies settings@SecretRedaction in Info,
 // List, the source warning, load errors and Check, and that Get and
 // OnChange see real values.
@@ -1175,16 +1178,112 @@ func TestSettingSecretRedaction(t *testing.T) {
 	mu.Lock()
 	out := buf.String()
 	mu.Unlock()
-	if strings.Contains(out, "bad-s3cret") || !strings.Contains(out, "****") {
+	if strings.Contains(out, "bad-s3cret") || strings.Contains(out, `token "`) || !strings.Contains(out, "invalid value for string (redacted)") {
 		t.Errorf("warning leaked or lacks the marker:\n%s", out)
 	}
-	if err := reg.Check("api.token", "bad-candidate"); err == nil || strings.Contains(err.Error(), "bad-candidate") {
+	if err := reg.Check("api.token", "bad-candidate"); err == nil || err.Error() != `venom: setting "api.token": invalid value for string (redacted)` {
 		t.Errorf("Check error = %v, want redacted", err)
 	}
 
 	t.Setenv("MYAPP_PIN", "hunter2")
 	err := reg.Load(opts(t)...)
-	if err == nil || strings.Contains(err.Error(), "hunter2") || !strings.Contains(err.Error(), "****") {
+	if err == nil || err.Error() != `venom: setting "pin" from env: invalid value for int (redacted)` {
 		t.Errorf("load error = %v, want redacted", err)
+	}
+}
+
+// TestSecretConversionErrorText: a secret setting's rejected value never
+// reaches an error or warning through the conversion error's text, even
+// when the error names one list element, or quotes and escapes the text;
+// only the setting, the layer and the expected type remain.
+//
+// yass: settings@Settings.Load::ERROR[6]#cc8d6d3a
+// yass: settings@Settings.Check::ERROR[4]#8ef7b4cc
+// yass: settings@SourceUpdate::ERROR[3]#8a23116f
+func TestSecretConversionErrorText(t *testing.T) {
+	cases := []struct {
+		name, typ string
+		declare   func(*Settings) func(any) error
+		config    string // YAML value of key "k" in the config file
+		source    any
+		check     any
+		secrets   []string
+	}{
+		{
+			name: "list element", typ: "[]string",
+			declare: func(r *Settings) func(any) error {
+				return DefineSetting(r, "k", SettingSpec[[]string]{Secret: true}).Check
+			},
+			config: "[\"s3cret-a\", 98765]", source: []any{"s3cret-a", 98765}, check: []any{"s3cret-a", 98765},
+			secrets: []string{"s3cret-a", "98765"},
+		},
+		{
+			name: "duration with quotes and escapes", typ: "time.Duration",
+			declare: func(r *Settings) func(any) error {
+				return DefineSetting(r, "k", SettingSpec[time.Duration]{Secret: true}).Check
+			},
+			config: "\"pa\\\"ss\\nword\"", source: "pa\"ss\nword", check: "pa\"ss\nword",
+			secrets: []string{"pa", "ss", "word"},
+		},
+		{
+			name: "int", typ: "int",
+			declare: func(r *Settings) func(any) error {
+				return DefineSetting(r, "k", SettingSpec[int]{Secret: true}).Check
+			},
+			config: "hunter2", source: "hunter2", check: "hunter2",
+			secrets: []string{"hunter2", "hunter"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := "invalid value for " + tc.typ + " (redacted)"
+			leaks := func(where, text string) {
+				t.Helper()
+				for _, sec := range tc.secrets {
+					if strings.Contains(text, sec) {
+						t.Errorf("%s leaks %q: %s", where, sec, text)
+					}
+				}
+				if !strings.Contains(text, want) {
+					t.Errorf("%s lacks %q: %s", where, want, text)
+				}
+			}
+
+			reg := NewSettings()
+			check := tc.declare(reg)
+			err := reg.Load(append([]Option{WithName("myapp")}, writeConfig(t, "k: "+tc.config+"\n")...)...)
+			if err == nil {
+				t.Fatal("load of a bad config value succeeded")
+			}
+			if got, w := err.Error(), `venom: setting "k" from config: `+want; got != w {
+				t.Errorf("load error = %q, want %q", got, w)
+			}
+			if err := check(tc.check); err == nil {
+				t.Error("Check accepted a bad value")
+			} else if got, w := err.Error(), `venom: setting "k": `+want; got != w {
+				t.Errorf("Check error = %q, want %q", got, w)
+			}
+			if err := reg.Check("k", tc.check); err == nil {
+				t.Error("Settings.Check accepted a bad value")
+			} else {
+				leaks("Settings.Check error", err.Error())
+			}
+
+			src := newFakeSource()
+			logger, buf, mu := captureLogger()
+			reg2 := NewSettings()
+			tc.declare(reg2)
+			if err := reg2.Load(opts(t, WithSource(src), WithLogger(logger))...); err != nil {
+				t.Fatal(err)
+			}
+			src.Set("myapp.k", tc.source)
+			mu.Lock()
+			out := buf.String()
+			mu.Unlock()
+			if out == "" {
+				t.Fatal("no warning for a bad source value")
+			}
+			leaks("warning", out)
+		})
 	}
 }
