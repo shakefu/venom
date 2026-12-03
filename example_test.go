@@ -77,7 +77,8 @@ func ExampleExitCoder() {
 type mapSource struct {
 	mu   sync.Mutex
 	vals map[string]any
-	subs []func([]string)
+	subs map[int]func([]string)
+	next int
 }
 
 func (m *mapSource) Lookup(key string) (any, bool) {
@@ -90,8 +91,17 @@ func (m *mapSource) Lookup(key string) (any, bool) {
 func (m *mapSource) OnChange(fn func([]string)) func() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.subs = append(m.subs, fn)
-	return func() {}
+	if m.subs == nil {
+		m.subs = map[int]func([]string){}
+	}
+	id := m.next
+	m.next++
+	m.subs[id] = fn
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(m.subs, id)
+	}
 }
 
 // set changes the cached value (deleting it when v is nil) and notifies
@@ -103,7 +113,10 @@ func (m *mapSource) set(key string, v any) {
 	} else {
 		m.vals[key] = v
 	}
-	subs := append([]func([]string){}, m.subs...)
+	subs := make([]func([]string), 0, len(m.subs))
+	for _, fn := range m.subs {
+		subs = append(subs, fn)
+	}
 	m.mu.Unlock()
 	for _, fn := range subs {
 		fn([]string{key})
