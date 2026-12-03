@@ -5,11 +5,6 @@ import "github.com/shakefu/venom"
 
 func init() {
 	venom.Register(&venom.FuncMeta{
-		FullName:    "main.show",
-		CommandPath: []string{"show"},
-		Description: "list every setting, its value and the layer it came from",
-	})
-	venom.Register(&venom.FuncMeta{
 		FullName:    "main.watch",
 		CommandPath: []string{"watch"},
 		Description: "change workers in toxin's cache and print what venom sees",
