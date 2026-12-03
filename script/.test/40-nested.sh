@@ -5,7 +5,7 @@
     for mod in example/*/go.mod; do
         [ -e "$mod" ] || continue
         dir="${mod%/go.mod}"
-        info "building and vetting nested module $dir"
-        (cd "$dir" && go build -o /dev/null ./... && go vet ./...) || return "$(fail "nested module $dir failed to build or vet")"
+        info "building, vetting and testing nested module $dir"
+        (cd "$dir" && go build -o /dev/null ./... && go vet ./... && go test ./...) || return "$(fail "nested module $dir failed to build, vet or test")"
     done
 }
