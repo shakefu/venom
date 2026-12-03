@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.9.0 - 2026-12-03
+#### Features
+- live command parameters of type *venom.Setting[T] - (3f00343) - Jacob Alheid
+#### Bug Fixes
+- never include conversion error text for secret values - (cc5c5eb) - Jacob Alheid
+
+- - -
+
 ## v0.8.0 - 2026-12-03
 #### Features
 - add an opt-in built-in config command for settings - (662a0d4) - Jacob Alheid
