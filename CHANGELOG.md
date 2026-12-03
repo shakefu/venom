@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.8.0 - 2026-12-03
+#### Features
+- add an opt-in built-in config command for settings - (662a0d4) - Jacob Alheid
+
+- - -
+
 ## v0.7.0 - 2026-12-03
 #### Features
 - command parameters read the dynamic Source - (3088ec4) - Jacob Alheid
