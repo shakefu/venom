@@ -7,6 +7,16 @@
 // store; toxin imports venom. This directory is its own Go module so that
 // venom's go.mod never requires toxin; build and run it from here.
 //
+// main calls store.Load before app.Execute so the cache is warm when venom
+// loads its settings. The trade-off: that load runs on every invocation,
+// --help and --version included, so with TOXIN_ETCD naming an unreachable
+// cluster every invocation waits for toxin's dial timeout before it does
+// anything. Without the load, a cold-cache Lookup (toxin v0.5.0) reports the
+// key absent and fetches it in the background, so a short run can finish on
+// defaults. A bounded wait is open work: shakefu/toxin#26 (snapshot and a
+// bounded Ready) and shakefu/venom#44 (an optional Ready on a Source), both
+// proposed.
+//
 // With no etcd members toxin dials nothing and serves in-process values and
 // JSON config files, so the example runs with no external service:
 //
@@ -32,6 +42,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/shakefu/toxin"
@@ -75,14 +87,35 @@ func watch(ctx context.Context) error {
 	// toxin runs OnChange callbacks on its own goroutine, one at a time, in
 	// registration order. venom subscribed when Execute loaded the settings,
 	// so a callback registered now runs after venom has seen the change.
+	// Signal only for the watched key, and never block toxin's notifier.
+	const key = "toxin-example.workers"
 	synced := make(chan struct{}, 1)
-	stop := store.OnChange(func([]string) { synced <- struct{}{} })
+	stop := store.OnChange(func(keys []string) {
+		if !slices.Contains(keys, key) {
+			return
+		}
+		select {
+		case synced <- struct{}{}:
+		default:
+		}
+	})
 	defer stop()
 
 	fmt.Printf("workers=%d (%s)\n", workers.Get(), workers.Info().Layer)
 	for _, v := range []any{4, "lots", 8} {
-		fmt.Printf("toxin sets toxin-example.workers=%v\n", v)
-		if err := store.Set("toxin-example.workers", v, toxin.CacheOnly(true)); err != nil {
+		fmt.Printf("toxin sets %s=%v\n", key, v)
+		// toxin notifies only when the cached value changes; a value the
+		// cache already holds (from TOXIN_CONFIG or etcd) gives no event.
+		if cur, ok := store.Lookup(key); ok && reflect.DeepEqual(cur, v) {
+			fmt.Printf("workers=%d (%s)\n", workers.Get(), workers.Info().Layer)
+			continue
+		}
+		// Drop a stale signal from an earlier, unrelated notification.
+		select {
+		case <-synced:
+		default:
+		}
+		if err := store.Set(key, v, toxin.CacheOnly(true)); err != nil {
 			return err
 		}
 		select {
