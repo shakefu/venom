@@ -2,6 +2,25 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.7.0 - 2026-12-03
+#### Features
+- command parameters read the dynamic Source - (3088ec4) - Jacob Alheid
+#### Documentation
+- make the toxin example signal only for its key and skip unchanged values - (1c4ecb9) - Jacob Alheid
+- state the Lookup contract against the local cache and toxin's cold-cache misses - (0062e61) - Jacob Alheid
+- document setting precedence, names, liveness and real sources - (e0e30c3) - Jacob Alheid
+- add the livesource example - (9dd1967) - Jacob Alheid
+- add a toxin source example as a nested module - (7bed5f4) - Jacob Alheid
+- point agents at the yass CLI and its citation lines - (61fcd6f) - Jacob Alheid
+#### Tests
+- unregister OnChange subscribers and copy the initial map in example sources - (9b20e62) - Jacob Alheid
+- add a Setting example with an in-memory source - (5b50b6b) - Jacob Alheid
+#### Continuous Integration
+- test nested example modules and document regenerating example/toxin - (9ac59c4) - Jacob Alheid
+- build and vet nested example modules in script/test - (a90e3d5) - Jacob Alheid
+
+- - -
+
 ## v0.6.3 - 2026-12-02
 #### Bug Fixes
 - (**gen**) parse the go.mod module directive properly - (8c078be) - Jacob Alheid, *Claude Fable 5.2*
