@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"sync"
 	"time"
@@ -136,8 +137,12 @@ type memSource struct {
 	next int
 }
 
+// newMemSource copies initial, so later changes to the caller's map do not
+// reach the source behind its lock; a nil map starts empty.
 func newMemSource(initial map[string]any) *memSource {
-	return &memSource{vals: initial, subs: map[int]func([]string){}}
+	vals := make(map[string]any, len(initial))
+	maps.Copy(vals, initial)
+	return &memSource{vals: vals, subs: map[int]func([]string){}}
 }
 
 func (m *memSource) Lookup(key string) (any, bool) {
