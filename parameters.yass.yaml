@@ -21,9 +21,19 @@ RETURN:
 - WHEN: a non-context parameter carries no arg annotation
   MUST: emit flag metadata for every declared name, including unsupported type strings
   SEE: FlagParameter
-- WHEN: a non-context parameter carries an arg annotation
+- WHEN: a non-context parameter whose type is not a live parameter type carries an arg annotation
   MUST: emit positional metadata for every declared name with consecutive zero-based positions
   SEE: PositionalParameter
+- WHEN: a non-context parameter's type is a live parameter type by LiveParameterType
+  MUST: emit its flag metadata with Type set to the rendered type argument and Live set to true
+  USES: LiveParameterType
+- WHEN: a non-context parameter's type is not a live parameter type
+  MUST-NOT: set Live in its metadata
+ERROR:
+- WHEN: a parameter whose type is a live parameter type carries an arg annotation
+  MUST: 'return an error formatted as "gen: %s: parameter %q: a live parameter cannot be a positional argument" with the FullName of the function and the parameter name'
+- WHEN: extraction returns an error for a function of a package
+  MUST-NOT: write the generated file of that package
 INVARIANT:
 - MUST-NOT: enforce context-first placement, a return signature, or positional structural invariants during extraction
 ---
@@ -42,6 +52,11 @@ SIDE-EFFECT:
   MUST: register its flag with the type-specific default and any nonempty shorthand
 - WHEN: the parameter type is outside ParameterTypes
   MUST-NOT: register a flag
+- WHEN: the parameter is secret and its default annotation is nonempty
+  MUST: replace the registered flag's displayed default with the SecretRedaction marker, so help output never shows the default
+  USES: settings@SecretRedaction
+- WHEN: the parameter is secret
+  MUST-NOT: change the value the flag resolves to or the value the command function receives
 ERROR:
 - WHEN: two parameters on one command register the same flag name
   MUST: panic through pflag rather than return an error
@@ -69,8 +84,12 @@ INPUT:
 - MUST: apply the ParameterTypes text conversions and zero values to positional arguments and annotation defaults only
   USES: ParameterTypes
 RETURN:
-- MUST: resolve each supported flag from viper by FlagValueResolution
+- WHEN: a flag parameter is not live
+  MUST: resolve each supported flag from viper by FlagValueResolution
   USES: FlagValueResolution
+- WHEN: a flag parameter is live
+  MUST: pass the command function the setting handle LiveParameter defines instead of a value read from viper
+  SEE: LiveParameter
 - MUST: resolve each positional argument by PositionalValueResolution
   USES: PositionalValueResolution
 ERROR:
@@ -114,6 +133,9 @@ ERROR:
 - WHEN: the Source value of a required flag parameter does not convert to the parameter's type
   MUST: judge the value the parameter falls back to by RequiredFlagPolicy
   USES: RequiredFlagPolicy
+- WHEN: a secret flag parameter's Source value is rejected
+  MUST: redact the value in the warning and replace the conversion error with the redacted error, taking the parameter's Type as the setting's type
+  USES: settings@SecretRedaction
 - WHEN: the same source key and value were already rejected under the same prepared App
   MUST-NOT: log the warning again
 INVARIANT:
@@ -122,10 +144,79 @@ INVARIANT:
 - MUST-NOT: call Lookup for any command but the executing one, so parameters of other commands are never looked up
 - MUST-NOT: call Lookup when cobra handles --help or --version, or for the help, completion, __complete, __completeNoDesc and man commands
 - MUST-NOT: call Lookup for a positional argument
+- MUST-NOT: call Lookup for a live parameter or write a viper default for it, because the settings registry resolves it
+  SEE: LiveParameter
 - MUST-NOT: wait for, load or subscribe to the Source while resolving parameters, because Lookup reads only the source's local cache
 - MUST-NOT: call Lookup when the deferred settings load error stops the command
   SEE: settings@AppSettings
 - MUST-NOT: write a Source value into the viper instance, so viper's keys, defaults and set values stay what the App, its extensions and the embedder wrote
+---
+spec: LiveParameter
+INPUT:
+- MUST: accept flag metadata whose Live field is true, from any command passed to Execute or Build
+- MUST: accept as Type exactly the types the settings BuiltinConversions catalogue lists
+  USES: settings@BuiltinConversions
+- MUST: accept the short, default, desc, required and secret annotations as a plain flag parameter does
+RETURN:
+- MUST: declare every live parameter as a setting on the App's settings registry during preparation by LiveParameterDeclaration
+  USES: LiveParameterDeclaration
+- MUST: register the live parameter's command-line flag as FlagParameter registers a flag of the same Type
+  CONFORMS: FlagParameter::SIDE-EFFECT
+- MUST: pass the command function the *Setting[T] handle of the setting the parameter declares, where T is the Go type Type names
+- WHEN: several commands passed to Execute or Build declare live parameters with the same flag name and identical declarations
+  MUST: pass each of their command functions the same handle
+- MUST: resolve the handle's value by SettingPrecedence with the flag layer LiveFlagPin defines ranked above every other layer
+  USES: LiveFlagPin
+- WHEN: a later preparation of the same or another App declares an identical live parameter on the same registry
+  MUST: reuse the existing setting without declaring another, returning no error and not panicking
+SIDE-EFFECT:
+- WHEN: cobra runs the root PersistentPreRunE for the command that declares the live parameter and its flag was given on the command line
+  MUST: pin the setting to the flag's value by LiveFlagPin
+  USES: LiveFlagPin
+- WHEN: the setting is pinned by a flag
+  MUST-NOT: change its value or fire OnChange on a source notification, a later load or Detach
+- WHEN: the source changes the value of a live parameter that no flag, environment or config-file value pins
+  MUST: make the new value visible to Get and fire OnChange
+  SEE: settings@SourceUpdate
+ERROR:
+- WHEN: a live parameter's Type is not a type the settings BuiltinConversions catalogue lists
+  MUST: return the live_unsupported_type error from preparation
+  USES: LiveParameterErrors
+- WHEN: two live parameters with the same flag name differ in Type, default, description or secret marker
+  MUST: return the live_conflict error from preparation, naming the first differing attribute in the order type, default, description, secret
+  USES: LiveParameterErrors
+- WHEN: a live parameter's flag name equals the full key of a setting declared by DefineSetting or NewSetting
+  MUST: return the live_setting_collision error from preparation
+  USES: LiveParameterErrors
+- WHEN: a live parameter and a parameter that is not live, of the same or different commands passed to Execute or Build, share a flag name
+  MUST: return the live_plain_collision error from preparation
+  USES: LiveParameterErrors
+- WHEN: a live parameter's flag name violates the setting key grammar, is a dotted-path prefix of another setting key, or derives the same environment suffix or source key as another setting
+  MUST: return the live_declaration error from preparation, carrying the message DefineSetting panics with for that violation
+  USES: LiveParameterErrors
+- WHEN: preparation returns any error
+  MUST-NOT: leave a live parameter declared on the registry by that preparation
+- WHEN: the registry recorded a rejected environment or config-file value for a live parameter of the executing command, and its flag was not given on the command line
+  MUST: return the recorded errors of all such parameters of the command, joined in parameter order, from the root PersistentPreRunE, so the command function never runs
+  USES: settings@LiveValueErrors
+- WHEN: the registry recorded a rejected environment or config-file value for a live parameter of the executing command, and its flag was given on the command line and parsed
+  MUST-NOT: return that parameter's recorded error, so the command runs with the flag's value pinned
+  USES: settings@LiveValueErrors
+- WHEN: the registry recorded a rejected environment or config-file value for a live parameter that the executing command does not declare
+  MUST-NOT: return that error for the executing command
+  USES: settings@LiveValueErrors
+- WHEN: a DefineSetting or NewSetting call declares the full key of a live parameter already declared on the registry
+  MUST: panic with the duplicate_key message
+  USES: settings@SettingPanics
+INVARIANT:
+- MUST: use the flag name unchanged as the setting key, so the setting's environment name, config-file key and source key are the flag's
+  SEE: ParameterSourceKey
+- WHEN: cobra handles --help or --version
+  MUST-NOT: call Lookup for a live parameter beyond the lookups the settings load makes during preparation
+  SEE: settings@Source
+- MUST-NOT: wait for, load or subscribe to the Source while pinning a live parameter to its flag
+- MUST: keep Get free of locks, viper reads, source calls and parsing, as for every setting
+  SEE: settings@Setting.Get
 ---
 spec: RequiredValidation
 INPUT:
@@ -193,6 +284,9 @@ content:
   required:
     applies_to: parameter trailing comment
     effect: required marker with value true
+  secret:
+    applies_to: parameter trailing comment
+    effect: secret marker with value true
   arg:
     applies_to: parameter trailing comment
     effect: positional marker
@@ -210,6 +304,10 @@ content: |
   Default: default annotation text, emitted only when nonempty.
   Desc: desc annotation text, emitted only when nonempty.
   Required: true when required is present and otherwise false.
+  Live: true when the parameter's type is a live parameter type, emitted only when true.
+  For a live parameter, Type is the rendered type argument of Setting, such as "int"
+  for *venom.Setting[int].
+  Secret: true when secret is present and otherwise false, emitted only when true.
 ---
 design: PositionalMetadata
 type: schema
@@ -283,6 +381,11 @@ content: |
   is zero when its length is zero, whether it is nil or allocated.
   A nonzero value supplied by environment, config, the Source, or an annotation default
   satisfies the requirement.
+  A required live parameter is satisfied when its flag was given on the command line,
+  whatever the value, or when the setting's value, read with Get after LiveFlagPin has
+  run and before the command function is invoked, is not zero by the same test. The
+  check runs once, when the command starts; a later source change to a zero value is
+  not checked.
   Viper returns an empty non-nil slice for an unset []string flag, so a required
   []string flag that no source supplies is rejected like any other unset required flag.
 ---
@@ -345,3 +448,88 @@ content: |
   value only when viper still reports the config key unset, and otherwise reads viper as
   FlagValueResolution states; RequiredFlagPolicy judges the value so chosen.
   The value is read once, when the command starts.
+---
+design: LiveParameterType
+type: algorithm
+content: |
+  A parameter type is a live parameter type when, ignoring parentheses, it is a pointer
+  to an index expression with exactly one type argument whose indexed expression is the
+  selector Setting on the venom package identifier of the file declaring the function.
+  The venom package identifier is the one generation SourceDiscovery defines: the
+  explicit import name of "github.com/shakefu/venom", or venom when there is none, and
+  not an identifier the file declares itself.
+  Setting reached through a dot import, a type alias or a type declared in the package
+  is not recognized; such a parameter renders as FlagMetadata renders any other type.
+  The emitted Type is the type argument rendered as FlagMetadata renders a type. Every
+  type argument is accepted during generation; the runtime rejects one outside the
+  settings BuiltinConversions catalogue.
+  Live and Type together keep the generated source of a function with no live
+  parameter byte-for-byte unchanged.
+---
+design: LiveParameterDeclaration
+type: algorithm
+content: |
+  Runs during preparation while the registry's load serialization is held, before the
+  settings name checks and the load AppSettings performs.
+  For each command in the order passed to Execute or Build, and each of its flag
+  parameters with Live true in declaration order:
+    1. Reject a Type outside the settings BuiltinConversions catalogue.
+    2. Reject when any command passed to Execute or Build has a flag parameter that is
+       not live with the same flag name.
+    3. Form the declaration: setting key the flag name; T the Go type Type names;
+       default the default annotation converted by the ParameterTypes flag_default
+       entry for Type, the same value the flag registers; description the desc
+       annotation; secret when the secret annotation is present; no Namespace, no
+       SourceKey and no Parse or Validate, so names are app-relative and values convert
+       by BuiltinConversions.
+    4. When a declaration of this preparation, or a setting already on the registry,
+       has the key: when it was declared by a live parameter with equal Type,
+       reflect.DeepEqual defaults, equal description and equal secret marker, reuse it;
+       when it was declared by a live parameter that differs, reject with live_conflict;
+       otherwise reject with live_setting_collision.
+    5. Otherwise check the key as DefineSetting does (grammar, dotted-path prefix of or
+       by another key, environment suffix shared with another app-relative setting,
+       fixed source key) against the registry and this preparation's declarations, and
+       reject a violation with live_declaration.
+  When nothing was rejected, add the new settings to the registry, recording for each
+  the FullName of the first command that declared it. When anything was rejected, or
+  when the name checks that follow fail, add none, or remove the ones added.
+  The setting's flag layer is set only by LiveFlagPin.
+---
+design: LiveFlagPin
+type: algorithm
+content: |
+  Runs in the root PersistentPreRunE after FlagBindingProcedure, and only when neither the
+  deferred settings load error nor a recorded live value error stopped the command.
+  First clear every flag pin that an earlier dispatch of the same prepared App set on a
+  live parameter of any command passed to Execute or Build.
+  Then, for each live parameter of the executing command whose pflag Changed marker is
+  true, read the flag's value with the pflag getter for its Type and pin the setting to
+  that value with layer flag. pflag has already parsed the text, so the value is not
+  converted again.
+  Re-resolve each setting whose pin changed, so Get sees the result and OnChange fires
+  when the value changed.
+  A pinned setting resolves to its pinned value with layer flag before every other
+  layer, on every load, source notification and Detach, until a later dispatch of the
+  same prepared App clears the pin.
+  Live parameters of commands other than the executing one have no flag value and
+  resolve without the flag layer.
+---
+design: LiveParameterErrors
+type: catalog
+content:
+  live_unsupported_type:
+    message: "venom: live parameter %q of %s: unsupported type %q"
+    arguments: flag name, FullName of the declaring command, Type
+  live_conflict:
+    message: "venom: live parameter %q of %s: %s differs from its declaration by %s"
+    arguments: flag name, FullName of the declaring command, attribute (type, default, description or secret), FullName recorded for the existing declaration
+  live_setting_collision:
+    message: "venom: live parameter %q of %s collides with setting %q: one declaration per name"
+    arguments: flag name, FullName of the declaring command, setting key
+  live_plain_collision:
+    message: "venom: flag %q is a live parameter of %s and a plain parameter of %s: one declaration per name"
+    arguments: flag name, FullName of the command with the live parameter, FullName of the command with the plain parameter
+  live_declaration:
+    message: "venom: live parameter %q of %s: %s"
+    arguments: flag name, FullName of the declaring command, the DefineSetting panic message without its leading venom and colon

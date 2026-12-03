@@ -299,3 +299,111 @@ func TestGenerateQuotedModuleDirective(t *testing.T) {
 		t.Errorf("registered %v, want %v", names, want)
 	}
 }
+
+// TestGenerateLiveParams: a *venom.Setting[T] parameter, under the plain or
+// an aliased venom import, becomes flag metadata with Type T and Live true;
+// Setting from another package or a local type is not live.
+//
+// yass: parameters@ParameterExtraction::RETURN[7]#c794ba93
+// yass: parameters@ParameterExtraction::RETURN[8]#4357bcb0
+// yass: generation@FunctionRegistration::RETURN[8]#7ef16981
+func TestGenerateLiveParams(t *testing.T) {
+	out, err := generateSources(t, map[string]string{
+		"main.go": `package main
+
+import (
+	"context"
+	"time"
+
+	"github.com/shakefu/venom"
+)
+
+type Setting[T any] struct{ v T }
+
+// @cmd serve
+func serve(
+	ctx context.Context,
+	workers *venom.Setting[int], // @default 16 @desc "workers"
+	local *Setting[int], // @desc "not venom's"
+	tags *(venom.Setting[[]string]), // @secret
+) error {
+	return nil
+}
+
+func main() { venom.Execute(serve, watch) }
+`,
+		"watch.go": `package main
+
+import (
+	"context"
+	"time"
+
+	v "github.com/shakefu/venom"
+)
+
+// @cmd watch
+func watch(ctx context.Context, ttl *v.Setting[time.Duration]) error { return nil } // @default 1m
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`{Name: "workers", Type: "int", FlagName: "workers", Default: "16", Desc: "workers", Live: true}`,
+		`{Name: "local", Type: "**ast.IndexExpr", FlagName: "local", Desc: "not venom's"}`,
+		`{Name: "tags", Type: "[]string", FlagName: "tags", Live: true, Secret: true}`,
+		`{Name: "ttl", Type: "time.Duration", FlagName: "ttl", Default: "1m", Live: true}`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("generated file lacks %s:\n%s", want, out)
+		}
+	}
+}
+
+// TestGenerateLiveParamArgRejected: @arg on a live parameter is an error and
+// no file is written.
+//
+// yass: parameters@ParameterExtraction::ERROR[1]#919e33e9
+// yass: parameters@ParameterExtraction::ERROR[2]#096c3fcf
+func TestGenerateLiveParamArgRejected(t *testing.T) {
+	out, err := generateSources(t, map[string]string{"main.go": `package main
+
+import (
+	"context"
+
+	"github.com/shakefu/venom"
+)
+
+func serve(
+	ctx context.Context,
+	workers *venom.Setting[int], // @arg
+) error {
+	return nil
+}
+
+func main() { venom.Execute(serve) }
+`})
+	want := `gen: main.serve: parameter "workers": a live parameter cannot be a positional argument`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %s", err, want)
+	}
+	if out != "" {
+		t.Errorf("a generated file was written:\n%s", out)
+	}
+}
+
+// TestParseAnnotationsSecret: @secret takes no value, like @required.
+//
+// yass: generation@AnnotationParsing::RETURN[1]#04ab9009
+// yass: parameters@ParameterExtraction::INPUT[2]#b2ceebdd
+func TestParseAnnotationsSecret(t *testing.T) {
+	for comment, want := range map[string]map[string]string{
+		`// @secret @desc "api token"`: {"secret": "true", "desc": "api token"},
+		`// @secret api token`:         {"secret": "true"},
+		`// @desc token @secret`:       {"desc": "token", "secret": "true"},
+	} {
+		if got := parseAnnotations(comment); !reflect.DeepEqual(got, want) {
+			t.Errorf("parseAnnotations(%q) = %v, want %v", comment, got, want)
+		}
+	}
+}

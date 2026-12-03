@@ -175,7 +175,7 @@ func TestConfigCommandCollision(t *testing.T) {
 // yass: settings@ConfigCommand::RETURN[5]#e0e6db65
 // yass: settings@ConfigCommand::RETURN[7]#80bdf3e6
 // yass: settings@ConfigCommand::RETURN[8]#aea65c84
-// yass: settings@ConfigCommand::RETURN[10]#29a0bb56
+// yass: settings@ConfigCommand::RETURN[10]#81fbc516
 // yass: settings@ConfigCommand::INVARIANT[3]#098af8a6
 func TestConfigCommandListText(t *testing.T) {
 	_, _, cfgFile, o := configTestApp(t)
@@ -438,8 +438,8 @@ func TestConfigCommandArgs(t *testing.T) {
 // yass: settings@ConfigCommand::RETURN[6]#ef2e7c93
 // yass: settings@ConfigCommand::RETURN[9]#11d7ebd4
 // yass: settings@ConfigCommand::INVARIANT[2]#cd7c67b8
-// yass: settings@AppSettings::ERROR[9]#9dabaa3c
-// yass: settings@AppSettings::ERROR[11]#9cc1525e
+// yass: settings@AppSettings::ERROR[10]#72350b50
+// yass: settings@AppSettings::ERROR[12]#9cc1525e
 func TestConfigCommandDeferredLoadError(t *testing.T) {
 	Register(&FuncMeta{FullName: funcName(settingsRunCmd), CommandPath: []string{"settings-run"}})
 	reg := NewSettings()

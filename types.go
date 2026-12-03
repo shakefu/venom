@@ -16,6 +16,12 @@ type ParamMeta struct {
 	Default  string // Default value as string (from @default)
 	Desc     string // Description (from @desc)
 	Required bool   // Whether flag is required (from @required)
+	// Live marks a parameter of type *venom.Setting[T]; Type is then T. See
+	// parameters@LiveParameter.
+	Live bool
+	// Secret redacts the value in warnings, help defaults and, for a live
+	// parameter, settings reports (from @secret).
+	Secret bool
 }
 
 // ArgCardinality describes how a positional argument is consumed.

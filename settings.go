@@ -33,13 +33,15 @@ type Source interface {
 type Layer string
 
 // Layers, from lowest to highest precedence. LayerViper marks a value an
-// extension wrote into viper with Set or SetDefault.
+// extension wrote into viper with Set or SetDefault. LayerFlag marks a live
+// parameter pinned by its command-line flag; see parameters@LiveFlagPin.
 const (
 	LayerDefault Layer = "default"
 	LayerSource  Layer = "source"
 	LayerConfig  Layer = "config"
 	LayerEnv     Layer = "env"
 	LayerViper   Layer = "viper"
+	LayerFlag    Layer = "flag"
 )
 
 // ErrUnknownSetting is wrapped by Check when no setting matches the key.
@@ -104,6 +106,7 @@ type Settings struct {
 	logger    *slog.Logger
 	loaded    bool
 	loadErr   error
+	liveErrs  map[string]error // rejected values of live parameters; see settings@LiveValueErrors
 
 	// Ordered OnChange delivery without holding mu; see unlockAndNotify.
 	queue      []func()
@@ -166,6 +169,27 @@ func DefineSetting[T any](s *Settings, key string, spec SettingSpec[T]) *Setting
 			panic(fmt.Sprintf("venom: setting %q: invalid default: %v", key, err))
 		}
 	}
+	st := newSetting(s, key, spec, parse)
+
+	s.mu.Lock()
+	if err := s.checkNewLocked(st, nil); err != nil {
+		s.mu.Unlock()
+		panic(err.Error())
+	}
+	s.entries[key] = st
+	s.nameLocked(st)
+	var pending []func()
+	if s.loaded {
+		if f := s.resolveLocked(st); f != nil {
+			pending = append(pending, f)
+		}
+	}
+	s.unlockAndNotify(pending)
+	return st
+}
+
+// newSetting builds an undeclared handle for key holding its default.
+func newSetting[T any](s *Settings, key string, spec SettingSpec[T], parse func(any) (T, error)) *Setting[T] {
 	st := &Setting[T]{
 		settingBase: settingBase{
 			key:         key,
@@ -182,44 +206,54 @@ func DefineSetting[T any](s *Settings, key string, spec SettingSpec[T]) *Setting
 		validate: spec.Validate,
 	}
 	st.state.Store(&settingState[T]{value: spec.Default, layer: LayerDefault})
+	return st
+}
 
-	s.mu.Lock()
+// checkNewLocked reports, with the settings@SettingPanics message, why st
+// cannot join the registry's entries and extra (settings about to be added).
+// The caller holds s.mu.
+func (s *Settings) checkNewLocked(st settingEntry, extra map[string]settingEntry) error {
+	b := st.base()
+	key := b.key
 	if _, dup := s.entries[key]; dup {
-		s.mu.Unlock()
-		panic(fmt.Sprintf("venom: setting %q already declared", key))
+		return fmt.Errorf("venom: setting %q already declared", key)
 	}
-	for other, e := range s.entries {
+	if _, dup := extra[key]; dup {
+		return fmt.Errorf("venom: setting %q already declared", key)
+	}
+	check := func(other string, e settingEntry) error {
 		if isKeyPrefix(other, key) || isKeyPrefix(key, other) {
-			s.mu.Unlock()
-			panic(fmt.Sprintf("venom: setting %q overlaps setting %q: one key is a prefix of the other", key, other))
+			return fmt.Errorf("venom: setting %q overlaps setting %q: one key is a prefix of the other", key, other)
 		}
 		ob := e.base()
-		if ob.namespaced == st.namespaced && ob.envSuffix == st.envSuffix {
-			s.mu.Unlock()
-			panic(fmt.Sprintf("venom: settings %q and %q share environment suffix %q", key, other, st.envSuffix))
+		if ob.namespaced == b.namespaced && ob.envSuffix == b.envSuffix {
+			return fmt.Errorf("venom: settings %q and %q share environment suffix %q", key, other, b.envSuffix)
 		}
-		if fk := st.fixedSourceKey(); fk != "" && fk == ob.fixedSourceKey() {
-			s.mu.Unlock()
-			panic(fmt.Sprintf("venom: settings %q and %q share source key %q", key, other, fk))
+		if fk := b.fixedSourceKey(); fk != "" && fk == ob.fixedSourceKey() {
+			return fmt.Errorf("venom: settings %q and %q share source key %q", key, other, fk)
+		}
+		return nil
+	}
+	for _, other := range s.sortedKeysLocked() {
+		if err := check(other, s.entries[other]); err != nil {
+			return err
 		}
 	}
-	s.entries[key] = st
-	s.nameLocked(st)
-	var pending []func()
-	if s.loaded {
-		if f := s.resolveLocked(st); f != nil {
-			pending = append(pending, f)
+	for other, e := range extra {
+		if err := check(other, e); err != nil {
+			return err
 		}
 	}
-	s.unlockAndNotify(pending)
-	return st
+	return nil
 }
 
 // Load configures a fresh viper instance from opts exactly as an App does
 // (name, env prefix, config name and paths, WithViper callbacks), reads
 // every setting's environment and config-file values through it, attaches
 // the WithSource source if any, and resolves every setting. On error no
-// value and no source changes. See settings@Settings.Load.
+// value and no source changes, except when only settings declared by live
+// parameters failed (settings@LiveValueErrors): then the load applies and
+// the error is still returned. See settings@Settings.Load.
 func (s *Settings) Load(opts ...Option) error {
 	s.loadMu.Lock()
 	err := s.loadOpts(opts)
@@ -248,8 +282,9 @@ func (s *Settings) EnsureLoaded(opts ...Option) error {
 func EnsureSettingsLoaded(opts ...Option) error { return defaultSettings.EnsureLoaded(opts...) }
 
 // Loaded reports whether a load has applied to the registry: a Load,
-// LoadSettings or EnsureLoaded that returned nil, or an App's preparation,
-// including one that deferred a bad value. It never reverts to false, not
+// LoadSettings or EnsureLoaded that returned nil or that applied with only
+// live parameters' values rejected (settings@LiveValueErrors), or an App's
+// preparation, including one that deferred a bad value. It never reverts to false, not
 // even after Detach or a later failed load. See settings@Settings.Loaded.
 func (s *Settings) Loaded() bool {
 	s.mu.Lock()
@@ -295,7 +330,8 @@ func (s *Settings) loadWith(cfg *appConfig) error {
 			}
 		}
 	}
-	return s.load(cfg, v)
+	_, err := s.load(cfg, v)
+	return err
 }
 
 // Err returns the error of the most recent load, including one an App
@@ -320,7 +356,7 @@ type staticVal struct {
 
 // load implements settings@Settings.Load against an already configured
 // viper instance. Viper is read only here, under s.mu.
-func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
+func (s *Settings) load(cfg *appConfig, v *viper.Viper) (applied bool, err error) {
 	prefix := envPrefixFor(cfg)
 	src := cfg.settings.source
 
@@ -328,6 +364,7 @@ func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
 	keys := s.sortedKeysLocked()
 	statics := make(map[string]*staticVal, len(keys))
 	var errs []error
+	liveErrs := map[string]error{}
 	for _, key := range keys {
 		e := s.entries[key]
 		envName := e.base().envNameFor(prefix)
@@ -337,21 +374,33 @@ func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
 		}
 		raw := v.Get(key)
 		layer := LayerViper
-		if val, ok := os.LookupEnv(envName); ok && (val != "" || cfg.settings.allowEmptyEnv) && raw == any(val) {
+		if val, ok := viperEnvValue(prefix, envName, key, cfg.settings.allowEmptyEnv); ok && raw == any(val) {
 			layer = LayerEnv
 		} else if v.InConfig(key) {
 			layer = LayerConfig
 		}
 		conv, err := e.convert(raw)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("venom: setting %q from %s: %w", key, layer, e.base().redactErr(err)))
+			err = fmt.Errorf("venom: setting %q from %s: %w", key, layer, e.base().redactErr(err))
+			errs = append(errs, err)
+			// Only an environment or config-file value of a live parameter
+			// qualifies; a WithViper value fails the load as before
+			// (settings@LiveValueErrors).
+			if e.base().live != nil && (layer == LayerEnv || layer == LayerConfig) {
+				liveErrs[key] = err
+			}
 			continue
 		}
 		statics[key] = &staticVal{value: conv, layer: layer}
 	}
-	if len(errs) > 0 {
+	if len(errs) > len(liveErrs) {
 		s.mu.Unlock()
-		return errors.Join(errs...)
+		return false, errors.Join(errs...)
+	}
+	// Only live parameters failed: they keep the value of the previous
+	// applied load and the rest applies (settings@LiveValueErrors).
+	for key := range liveErrs {
+		statics[key] = s.entries[key].base().static
 	}
 	// Supersede the previous subscription before subscribing again.
 	s.gen++
@@ -375,7 +424,7 @@ func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
 		if cancel != nil {
 			cancel()
 		}
-		return nil
+		return false, nil
 	}
 	s.envPrefix = prefix
 	s.appName = cfg.appName
@@ -383,6 +432,10 @@ func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
 	s.logger = cfg.settings.logger
 	s.src, s.cancel = src, cancel
 	s.loaded = true
+	s.liveErrs = nil
+	if len(liveErrs) > 0 {
+		s.liveErrs = liveErrs
+	}
 	s.bySource = map[string][]settingEntry{}
 	var pending []func()
 	for _, key := range keys {
@@ -403,7 +456,7 @@ func (s *Settings) load(cfg *appConfig, v *viper.Viper) error {
 		}
 	}
 	s.queueAndUnlock(pending)
-	return nil
+	return true, errors.Join(errs...)
 }
 
 // Detach cancels the source subscription and re-resolves every setting
@@ -452,6 +505,9 @@ func (s *Settings) sourceChanged(gen uint64, keys []string) {
 // its pending OnChange delivery, or nil when the value did not change.
 func (s *Settings) resolveLocked(e settingEntry) func() {
 	b := e.base()
+	if pin := b.flagPin; pin != nil {
+		return e.store(pin.value, pin.layer) // parameters@LiveFlagPin
+	}
 	if st := b.static; st != nil {
 		return e.store(st.value, st.layer)
 	}
@@ -598,6 +654,9 @@ func (s *Settings) checkNames(cfg *appConfig, metas []*FuncMeta) error {
 		srcs[src] = key
 		for _, m := range metas {
 			for _, p := range m.Params {
+				if p.Live && p.FlagName == key && b.live != nil {
+					continue // the live parameter that declares this setting
+				}
 				if p.FlagName == key || isKeyPrefix(p.FlagName, key) {
 					return fmt.Errorf("venom: setting %q collides with flag %q", key, p.FlagName)
 				}
@@ -649,6 +708,26 @@ func containsKey(keys []string, k string) bool {
 	return i < len(keys) && keys[i] == k
 }
 
+// viperEnvValue returns the environment value viper reads for key, in
+// viper's lookup order: the AutomaticEnv name (prefix and key upper-cased),
+// then the bound name envName, each with "-" replaced by "_" as setupViper's
+// key replacer does, honouring the AllowEmptyEnv policy. It lets a load
+// attribute a value to the environment even when the two names differ, as
+// they do for a lower-case WithEnvPrefix.
+func viperEnvValue(prefix, envName, key string, allowEmpty bool) (string, bool) {
+	r := strings.NewReplacer("-", "_")
+	auto := strings.ToUpper(key)
+	if prefix != "" {
+		auto = strings.ToUpper(prefix + "_" + key)
+	}
+	for _, name := range []string{r.Replace(auto), r.Replace(envName)} {
+		if val, ok := os.LookupEnv(name); ok && (val != "" || allowEmpty) {
+			return val, true
+		}
+	}
+	return "", false
+}
+
 // envPrefixFor derives the environment prefix exactly as setupViper does.
 func envPrefixFor(cfg *appConfig) string {
 	if cfg.envPrefix != "" {
@@ -672,6 +751,8 @@ type settingBase struct {
 	envName   string
 	sourceKey string
 	static    *staticVal
+	flagPin   *staticVal // a live parameter's flag value; see parameters@LiveFlagPin
+	live      *liveDecl  // non-nil for a setting declared by a live parameter
 	warned    map[string]struct{}
 }
 
@@ -754,6 +835,7 @@ type settingEntry interface {
 	store(value any, layer Layer) func()
 	storeDefault() func()
 	info() SettingInfo
+	current() any
 }
 
 type settingState[T any] struct {
@@ -817,6 +899,8 @@ func (st *Setting[T]) OnChange(fn func(old, new T)) (cancel func()) {
 }
 
 func (st *Setting[T]) base() *settingBase { return &st.settingBase }
+
+func (st *Setting[T]) current() any { return st.state.Load().value }
 
 func (st *Setting[T]) convertT(raw any) (T, error) {
 	v, err := st.parse(raw)

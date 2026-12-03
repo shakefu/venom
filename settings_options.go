@@ -1,6 +1,7 @@
 package venom
 
 import (
+	"errors"
 	"log/slog"
 
 	"github.com/spf13/cobra"
@@ -70,23 +71,71 @@ func WithAllowEmptyEnv(allow bool) Option {
 // as deferred: preparation succeeds, Settings.Err reports it, and the root
 // PersistentPreRunE returns it for a command that is not exempt.
 func loadAppSettings(cfg *appConfig, v *viper.Viper, metas []*FuncMeta) (deferred, fatal error) {
-	reg := cfg.settings.registry
-	if reg == nil {
-		reg = defaultSettings
-	}
+	reg := cfg.registry()
 	reg.loadMu.Lock()
 	defer reg.drain()
 	defer reg.loadMu.Unlock()
-	if err := reg.checkNames(cfg, metas); err != nil {
+	added, err := declareLiveParams(reg, metas) // parameters@LiveParameterDeclaration
+	if err != nil {
 		reg.setErr(err)
 		return nil, err
 	}
-	err := reg.load(cfg, v)
+	if err := reg.checkNames(cfg, metas); err != nil {
+		reg.removeEntries(added)
+		reg.setErr(err)
+		return nil, err
+	}
+	applied, err := reg.load(cfg, v)
 	reg.mu.Lock()
 	reg.loadErr = err
 	reg.loaded = true // a deferred value error still counts as loaded
 	reg.mu.Unlock()
+	if applied {
+		// Only live parameters failed, if anything: each command judges its
+		// own (liveRunError), so nothing is deferred for every command.
+		return nil, nil
+	}
 	return err, nil
+}
+
+// liveRunError implements the dispatch rules of parameters@LiveParameter
+// for recorded live value errors (settings@LiveValueErrors): it joins the
+// recorded errors of the executing command's live parameters whose flag was
+// not given, in parameter order. Other commands' live parameters, and those
+// whose flag was given and parsed, are ignored.
+func (s *Settings) liveRunError(metas []*FuncMeta, cmd *cobra.Command) error {
+	meta := metaForCommand(cmd, metas)
+	if meta == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.liveErrs) == 0 {
+		return nil
+	}
+	var errs []error
+	for _, p := range meta.Params {
+		if !p.Live {
+			continue
+		}
+		err := s.liveErrs[p.FlagName]
+		if err == nil {
+			continue
+		}
+		if f := cmd.Flags().Lookup(p.FlagName); f != nil && f.Changed {
+			continue // the flag masks it: LiveFlagPin pins the parsed value
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// registry returns the settings registry the App loads.
+func (cfg *appConfig) registry() *Settings {
+	if cfg.settings.registry != nil {
+		return cfg.settings.registry
+	}
+	return defaultSettings
 }
 
 // deferredLoadExempt implements settings@DeferredLoadExemptions: the

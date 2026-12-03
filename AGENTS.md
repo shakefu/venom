@@ -15,8 +15,10 @@ reporting, troubleshooting).
   `extension.go` (`WithCobra`/`WithViper`), `version.go`, `types.go`
   (`FuncMeta`, `ExitCoder`), `settings*.go` (non-flag settings, the
   `Source` dynamic layer, their options; spec `settings.yass.yaml`),
-  `params_source.go` (command parameters read from the `Source` once per
+  `params_source.go` (plain parameters read from the `Source` once per
   dispatch, kept outside viper; spec `parameters@ParameterSource`),
+  `live_params.go` (`*Setting[T]` parameters declared as settings, flag
+  pinning; spec `parameters@LiveParameter`),
   `config_command.go` (the opt-in built-in `config` command,
   `WithConfigCommand`/`ConfigCommand`; spec `settings@ConfigCommand`).
 - `gen/` — code generator: finds `venom.Execute()` and `App.Build()` calls,

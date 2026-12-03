@@ -199,7 +199,7 @@ func TestParamSourceUsedWhenNoHigherLayer(t *testing.T) {
 //
 // yass: parameters@ParameterSource::RETURN[1]#a2cb30ca
 // yass: parameters@ParameterSource::RETURN[4]#925a0013
-// yass: parameters@ParameterSource::INVARIANT[7]#bc287212
+// yass: parameters@ParameterSource::INVARIANT[8]#bc287212
 func TestParamSourceEmbedderDefault(t *testing.T) {
 	src := newRecSource(map[string]any{"myapp.port": 9090})
 	root, v, err := psApp(t, WithSource(src)).Build(psServe, psOther, psNeed)
@@ -401,7 +401,7 @@ func TestParamSourceEachDispatch(t *testing.T) {
 // yass: parameters@ParameterSource::ERROR[1]#5eb9c038
 // yass: parameters@ParameterSource::ERROR[2]#b84350a8
 // yass: parameters@ParameterSource::ERROR[3]#01535c0b
-// yass: parameters@ParameterSource::ERROR[5]#bc66c4ba
+// yass: parameters@ParameterSource::ERROR[6]#bc66c4ba
 func TestParamSourceBadValue(t *testing.T) {
 	src := newRecSource(map[string]any{"myapp.port": "many", "myapp.timeout": 30})
 	logger, buf, mu := captureLogger()
@@ -576,7 +576,7 @@ func TestParamSourceNotForMan(t *testing.T) {
 // loads the source.
 //
 // yass: parameters@ParameterSource::INVARIANT[2]#ec6d0a9a
-// yass: parameters@ParameterSource::INVARIANT[5]#d60ad77c
+// yass: parameters@ParameterSource::INVARIANT[6]#d60ad77c
 // yass: settings@Source::INVARIANT[4]#f0acc1cb
 func TestParamSourceExecutingCommandOnly(t *testing.T) {
 	src := newRecSource(map[string]any{"myapp.workers": 9, "myapp.port": 9090})
@@ -602,7 +602,7 @@ func TestParamSourceExecutingCommandOnly(t *testing.T) {
 // TestParamSourceDeferredSettingsError: when a deferred settings load error
 // stops the command, no parameter is looked up.
 //
-// yass: parameters@ParameterSource::INVARIANT[6]#7fd87319
+// yass: parameters@ParameterSource::INVARIANT[7]#7fd87319
 func TestParamSourceDeferredSettingsError(t *testing.T) {
 	reg := NewSettings()
 	DefineSetting(reg, "count", SettingSpec[int]{})
@@ -640,9 +640,9 @@ func TestParamSourceNoSource(t *testing.T) {
 // a flag parameter's, or overlaps it as a dotted prefix either way, fails
 // Build; without a Source the same declarations build.
 //
-// yass: settings@AppSettings::ERROR[4]#df30cc3c
+// yass: settings@AppSettings::ERROR[4]#f29596d4
 // yass: settings@AppSettings::ERROR[5]#4c678383
-// yass: settings@AppSettings::ERROR[7]#910ee41b
+// yass: settings@AppSettings::ERROR[8]#910ee41b
 func TestParamSourceNameClash(t *testing.T) {
 	cases := []struct {
 		name    string
