@@ -10,8 +10,12 @@ func init() {
 		Description: "print the workers setting while the source changes underneath it",
 	})
 	venom.Register(&venom.FuncMeta{
-		FullName:    "main.where",
-		CommandPath: []string{"where"},
-		Description: "list every setting, its value and the layer it came from",
+		FullName:    "main.serve",
+		CommandPath: []string{"serve"},
+		Description: "serve with a region read once and a batch size that follows the source",
+		Params: []venom.ParamMeta{
+			{Name: "region", Type: "string", FlagName: "region", Default: "local", Desc: "region to serve, read once at start"},
+			{Name: "batch", Type: "int", FlagName: "batch", Default: "10", Desc: "items per batch, live", Live: true},
+		},
 	})
 }

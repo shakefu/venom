@@ -22,8 +22,13 @@
 //
 //	go run . show                          # every setting at its default
 //	TOXIN_CONFIG=toxin.json go run . show  # workers and mode from toxin's config file
+//	go run . show get workers              # every name workers has in each layer
 //	go run . watch                         # values change in toxin's cache; venom follows
 //	TOXIN_EXAMPLE_WORKERS=3 go run . watch # the environment pins workers against the source
+//
+// show is venom's built-in config command (WithConfigCommand("show")). Its
+// "Config file" line is venom's own config file (.toxin-example), not
+// toxin's TOXIN_CONFIG; values toxin serves are listed FROM source.
 //
 // To read from etcd instead, name the members in TOXIN_ETCD, the namespace
 // in TOXIN_PREFIX (default "config/"), and set TOXIN_WATCH so toxin follows
@@ -67,15 +72,6 @@ var (
 
 // store is the toxin Config venom reads; main constructs it.
 var store *toxin.Config
-
-// @cmd list every setting, its value and the layer it came from
-func show(ctx context.Context) error {
-	fmt.Printf("%-8s %-7s %-8s %-23s %s\n", "KEY", "VALUE", "LAYER", "ENV", "SOURCE KEY")
-	for _, s := range venom.DefaultSettings().List() {
-		fmt.Printf("%-8s %-7v %-8s %-23s %s\n", s.Key, s.Value, s.Layer, s.Env, s.SourceKey)
-	}
-	return nil
-}
 
 // @cmd change workers in toxin's cache and print what venom sees
 func watch(ctx context.Context) error {
@@ -153,8 +149,12 @@ func main() {
 		venom.WithName("toxin-example"),
 		venom.WithSource(store),
 		venom.WithLogger(logger()),
+		// The built-in config command, named show here: it lists every
+		// setting, its value, the layer it came from and its environment
+		// name; show get KEY adds the config-file and source keys.
+		venom.WithConfigCommand("show"),
 	)
-	app.Execute(show, watch)
+	app.Execute(watch)
 }
 
 func positive(n int) error {

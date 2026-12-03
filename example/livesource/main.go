@@ -1,17 +1,30 @@
-// Livesource example: a setting that changes while the program runs.
+// Livesource example: settings and parameters that change while the
+// program runs.
 //
 // The dynamic source here is a small in-memory map, so the example needs no
-// external service. The watch command prints the workers setting once per
-// tick while a goroutine changes the source between ticks: the new value is
-// seen without a restart, a value that fails validation is rejected (one
-// warning, last good value kept), and removing the key falls back to the
-// default. The where command lists every setting with the layer its value
-// came from and the names each layer reads.
+// external service. A goroutine changes the source between ticks while a
+// command prints what it sees:
+//
+//   - watch prints the workers setting (declared with venom.NewSetting): the
+//     new value is seen without a restart, a value that fails validation is
+//     rejected (one warning, last good value kept), and removing the key falls
+//     back to the default.
+//   - serve has a plain parameter, region, read from the source once when the
+//     command starts, and a live parameter, batch (*venom.Setting[int]), that
+//     follows the source while the command runs. Given on the command line,
+//     --batch pins the value: the source cannot change it.
+//
+// WithConfigCommand adds venom's built-in config command, which lists every
+// setting, live parameters included, with its value and the layer it came
+// from. Plain parameters such as region are not listed (shakefu/venom#46).
 //
 //	go run . watch
-//	go run . where
+//	go run . serve
+//	go run . serve --batch 5              # the flag pins batch against the source
+//	go run . config
+//	go run . config get batch             # every name batch has in each layer
 //	LIVESOURCE_WORKERS=3 go run . watch   # the environment pins workers: the source cannot change it
-//	LIVESOURCE_MODE=normal go run . where # mode now comes from env, not the source
+//	LIVESOURCE_MODE=normal go run . config # mode now comes from env, not the source
 package main
 
 import (
@@ -43,9 +56,11 @@ var (
 )
 
 // src is the dynamic layer. Source keys are "<app>.<key>" by default, so
-// setting "workers" in app "livesource" reads "livesource.workers".
+// setting "workers" in app "livesource" reads "livesource.workers", and flag
+// --region reads "livesource.region".
 var src = newMemSource(map[string]any{
-	"livesource.mode": "drain",
+	"livesource.mode":   "drain",
+	"livesource.region": "eu",
 })
 
 // tick is the pause between iterations of the watch loop.
@@ -57,19 +72,45 @@ func watch(ctx context.Context) error {
 		fmt.Printf("  OnChange: workers %d -> %d\n", old, new)
 	})
 	defer cancel()
-
-	// What a real store would do on its own: another process writes the
-	// key, the store's watcher updates its cache and notifies venom.
-	changes := []struct {
-		say string
-		do  func()
-	}{
+	show := func() { fmt.Printf("workers=%d (%s)\n", workers.Get(), workers.Info().Layer) }
+	return ticks(show, []change{
 		{"source sets livesource.workers=4", func() { src.Set("livesource.workers", 4) }},
 		{"source sets livesource.workers=0 (fails Validate)", func() { src.Set("livesource.workers", 0) }},
 		{"source sets livesource.workers=8", func() { src.Set("livesource.workers", 8) }},
 		{"source removes livesource.workers", func() { src.Delete("livesource.workers") }},
-	}
+	})
+}
 
+// @cmd serve with a region read once and a batch size that follows the source
+func serve(
+	ctx context.Context,
+	region string, // @default local @desc "region to serve, read once at start"
+	batch *venom.Setting[int], // @default 10 @desc "items per batch, live"
+) error {
+	cancel := batch.OnChange(func(old, new int) {
+		fmt.Printf("  OnChange: batch %d -> %d\n", old, new)
+	})
+	defer cancel()
+	show := func() { fmt.Printf("region=%s batch=%d (%s)\n", region, batch.Get(), batch.Info().Layer) }
+	return ticks(show, []change{
+		{"source sets livesource.region=us, livesource.batch=20", func() {
+			src.Set("livesource.region", "us")
+			src.Set("livesource.batch", 20)
+		}},
+		{"source removes livesource.batch", func() { src.Delete("livesource.batch") }},
+	})
+}
+
+// change is one step a real store would take on its own: another process
+// writes the key, the store's watcher updates its cache and notifies venom.
+type change struct {
+	say string
+	do  func()
+}
+
+// ticks calls show once per tick, applying one change from another
+// goroutine between ticks.
+func ticks(show func(), changes []change) error {
 	apply := make(chan func())
 	applied := make(chan struct{})
 	go func() {
@@ -81,7 +122,8 @@ func watch(ctx context.Context) error {
 	defer close(apply)
 
 	for i := 0; ; i++ {
-		fmt.Printf("tick %d: workers=%d (%s)\n", i+1, workers.Get(), workers.Info().Layer)
+		fmt.Printf("tick %d: ", i+1)
+		show()
 		if i == len(changes) {
 			return nil
 		}
@@ -90,15 +132,6 @@ func watch(ctx context.Context) error {
 		apply <- changes[i].do
 		<-applied
 	}
-}
-
-// @cmd list every setting, its value and the layer it came from
-func where(ctx context.Context) error {
-	fmt.Printf("%-8s %-7s %-8s %-20s %s\n", "KEY", "VALUE", "LAYER", "ENV", "SOURCE KEY")
-	for _, s := range venom.DefaultSettings().List() {
-		fmt.Printf("%-8s %-7v %-8s %-20s %s\n", s.Key, s.Value, s.Layer, s.Env, s.SourceKey)
-	}
-	return nil
 }
 
 func main() {
@@ -116,8 +149,9 @@ func main() {
 		venom.WithName("livesource"),
 		venom.WithSource(src),
 		venom.WithLogger(logger),
+		venom.WithConfigCommand(""), // the built-in config command
 	)
-	app.Execute(watch, where)
+	app.Execute(watch, serve)
 }
 
 func positive(n int) error {
