@@ -19,14 +19,24 @@ type sourcedValues func(cmd *cobra.Command) map[string]any
 // buildCommandTree creates a root cobra.Command and attaches a sub-command for
 // each FuncMeta at the appropriate depth in the tree. Each sub-command's RunE
 // closure captures v so flag values are resolved from the given viper instance
-// at execution time, and sourced (which may be nil) for Source values.
+// at execution time, sourced (which may be nil) for Source values.
 func buildCommandTree(appName string, metas []*FuncMeta, v *viper.Viper, sourced sourcedValues) *cobra.Command {
+	return buildCommandTreeLive(appName, metas, v, sourced, nil)
+}
+
+// liveLookup returns the setting handle a live parameter declared, by flag
+// name. See parameters@LiveParameter.
+type liveLookup func(flag string) (settingEntry, bool)
+
+// buildCommandTreeLive is buildCommandTree whose commands find the handles
+// of their live parameters through live.
+func buildCommandTreeLive(appName string, metas []*FuncMeta, v *viper.Viper, sourced sourcedValues, live liveLookup) *cobra.Command {
 	root := &cobra.Command{
 		Use: appName,
 	}
 
 	for _, meta := range metas {
-		cmd := buildCommand(meta, v, sourced)
+		cmd := buildCommandLive(meta, v, sourced, live)
 		attachCommand(root, meta.CommandPath, cmd)
 	}
 
@@ -60,6 +70,10 @@ func metaForCommand(cmd *cobra.Command, metas []*FuncMeta) *FuncMeta {
 // buildCommand creates a single cobra.Command from a FuncMeta. v is captured
 // in the RunE closure so flag values resolve from the given viper instance.
 func buildCommand(meta *FuncMeta, v *viper.Viper, sourced sourcedValues) *cobra.Command {
+	return buildCommandLive(meta, v, sourced, nil)
+}
+
+func buildCommandLive(meta *FuncMeta, v *viper.Viper, sourced sourcedValues, live liveLookup) *cobra.Command {
 	use := meta.CommandPath[len(meta.CommandPath)-1]
 	for _, pa := range meta.PositionalArgs {
 		switch pa.Cardinality {
@@ -75,7 +89,7 @@ func buildCommand(meta *FuncMeta, v *viper.Viper, sourced sourcedValues) *cobra.
 	cmd := &cobra.Command{
 		Use:         use,
 		Short:       meta.Description,
-		RunE:        makeRunFunc(meta, v, sourced),
+		RunE:        makeRunFuncLive(meta, v, sourced, live),
 		Annotations: map[string]string{funcAnnotation: meta.FullName},
 	}
 
@@ -164,75 +178,47 @@ func findChild(parent *cobra.Command, name string) *cobra.Command {
 	return nil
 }
 
-// registerFlag adds a flag to cmd based on the parameter's type.
+// registerFlag adds a flag to cmd based on the parameter's type, with the
+// default parameters@ParameterTypes derives from the annotation. A secret
+// parameter's displayed default is redacted (parameters@FlagParameter).
 func registerFlag(cmd *cobra.Command, p ParamMeta) {
 	flags := cmd.Flags()
+	def, ok := paramDefault(p.Type, p.Default)
+	if !ok {
+		return
+	}
 
 	switch p.Type {
 	case "string":
-		def := p.Default
-		if p.Short != "" {
-			flags.StringP(p.FlagName, p.Short, def, p.Desc)
-		} else {
-			flags.String(p.FlagName, def, p.Desc)
-		}
-
+		flags.StringP(p.FlagName, p.Short, def.(string), p.Desc)
 	case "int":
-		def, _ := strconv.Atoi(p.Default)
-		if p.Short != "" {
-			flags.IntP(p.FlagName, p.Short, def, p.Desc)
-		} else {
-			flags.Int(p.FlagName, def, p.Desc)
-		}
-
+		flags.IntP(p.FlagName, p.Short, def.(int), p.Desc)
 	case "int64":
-		def, _ := strconv.ParseInt(p.Default, 10, 64)
-		if p.Short != "" {
-			flags.Int64P(p.FlagName, p.Short, def, p.Desc)
-		} else {
-			flags.Int64(p.FlagName, def, p.Desc)
-		}
-
+		flags.Int64P(p.FlagName, p.Short, def.(int64), p.Desc)
 	case "float64":
-		def, _ := strconv.ParseFloat(p.Default, 64)
-		if p.Short != "" {
-			flags.Float64P(p.FlagName, p.Short, def, p.Desc)
-		} else {
-			flags.Float64(p.FlagName, def, p.Desc)
-		}
-
+		flags.Float64P(p.FlagName, p.Short, def.(float64), p.Desc)
 	case "bool":
-		def := p.Default == "true"
-		if p.Short != "" {
-			flags.BoolP(p.FlagName, p.Short, def, p.Desc)
-		} else {
-			flags.Bool(p.FlagName, def, p.Desc)
-		}
-
+		flags.BoolP(p.FlagName, p.Short, def.(bool), p.Desc)
 	case "[]string":
-		var def []string
-		if p.Short != "" {
-			flags.StringSliceP(p.FlagName, p.Short, def, p.Desc)
-		} else {
-			flags.StringSlice(p.FlagName, def, p.Desc)
-		}
-
+		flags.StringSliceP(p.FlagName, p.Short, def.([]string), p.Desc)
 	case "time.Duration":
-		var def time.Duration
-		if p.Default != "" {
-			def, _ = time.ParseDuration(p.Default)
-		}
-		if p.Short != "" {
-			flags.DurationP(p.FlagName, p.Short, def, p.Desc)
-		} else {
-			flags.Duration(p.FlagName, def, p.Desc)
-		}
+		flags.DurationP(p.FlagName, p.Short, def.(time.Duration), p.Desc)
+	}
+
+	if p.Secret && p.Default != "" {
+		flags.Lookup(p.FlagName).DefValue = redactionMarker
 	}
 }
 
 // makeRunFunc returns a RunE closure that reads flag values from the given
 // viper instance and invokes the underlying function via reflection.
 func makeRunFunc(meta *FuncMeta, v *viper.Viper, sourced sourcedValues) func(*cobra.Command, []string) error {
+	return makeRunFuncLive(meta, v, sourced, nil)
+}
+
+// makeRunFuncLive is makeRunFunc that passes a live parameter the handle
+// live returns for it (parameters@LiveParameter).
+func makeRunFuncLive(meta *FuncMeta, v *viper.Viper, sourced sourcedValues, live liveLookup) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		if ctx == nil {
@@ -256,6 +242,13 @@ func makeRunFunc(meta *FuncMeta, v *viper.Viper, sourced sourcedValues) func(*co
 				fromSource = false // a higher layer set it after resolution
 			}
 			switch {
+			case p.Live:
+				h, err := liveArg(cmd, p, live)
+				if err != nil {
+					return err
+				}
+				fnArgs = append(fnArgs, h)
+				continue // the handle resolves itself; no viper read, no Source value kept
 			case fromSource:
 				val = sv // parameters@FlagValueResolution: Source below viper's set layers
 			case p.Type == "string":
@@ -332,6 +325,24 @@ func makeRunFunc(meta *FuncMeta, v *viper.Viper, sourced sourcedValues) func(*co
 
 		return nil
 	}
+}
+
+// liveArg returns the setting handle live declared for the live parameter
+// p (parameters@LiveParameter), after judging p by RequiredFlagPolicy: the
+// flag was given, or the value some layer supplies is not zero.
+func liveArg(cmd *cobra.Command, p ParamMeta, live liveLookup) (reflect.Value, error) {
+	var h settingEntry
+	ok := live != nil
+	if ok {
+		h, ok = live(p.FlagName)
+	}
+	if !ok {
+		return reflect.Value{}, fmt.Errorf("venom: live parameter %q has no declared setting", p.FlagName)
+	}
+	if p.Required && !cmd.Flags().Lookup(p.FlagName).Changed && isZero(h.current()) {
+		return reflect.Value{}, fmt.Errorf("required flag %q not set", p.FlagName)
+	}
+	return reflect.ValueOf(h), nil
 }
 
 // isZero implements parameters@RequiredFlagPolicy's zero test: val is zero

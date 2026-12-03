@@ -40,6 +40,8 @@ type paramInfo struct {
 	Default  string
 	Desc     string
 	Required bool
+	Live     bool // type is *venom.Setting[T]; Type is then T
+	Secret   bool
 }
 
 // argInfo holds extracted metadata for a positional argument.
@@ -84,7 +86,8 @@ func Generate(dir string) error {
 			files = append(files, pkg.Files[fileName])
 		}
 
-		funcNames := newDiscovery(files).findExecuteCalls(files)
+		disc := newDiscovery(files)
+		funcNames := disc.findExecuteCalls(files)
 		if len(funcNames) == 0 {
 			continue
 		}
@@ -112,7 +115,7 @@ func Generate(dir string) error {
 
 		var infos []*funcInfo
 		for _, name := range funcNames {
-			info, err := extractFuncMeta(fset, files, name, pkgPath)
+			info, err := disc.extractFuncMeta(fset, files, name, pkgPath)
 			if err != nil {
 				return err
 			}
@@ -129,8 +132,9 @@ func Generate(dir string) error {
 
 // parseAnnotations parses a comment string containing @-prefixed annotations.
 //
-// Supported annotations: @short, @default, @desc, @required, @cmd, @arg.
-// Values can be bare words or quoted strings. @required has no value.
+// Supported annotations: @short, @default, @desc, @required, @secret, @cmd,
+// @arg. Values can be bare words or quoted strings. @required and @secret
+// have no value.
 //
 // Example: `@short p @default 8080 @desc "port to listen on"`
 // Returns: {"short": "p", "default": "8080", "desc": "port to listen on"}
@@ -171,8 +175,8 @@ func parseAnnotations(comment string) map[string]string {
 			i++
 		}
 
-		// @required has no value.
-		if tag == "required" {
+		// @required and @secret have no value.
+		if tag == "required" || tag == "secret" {
 			result[tag] = "true"
 			continue
 		}
@@ -443,7 +447,7 @@ func (d *discovery) isAppCall(file *ast.File, call *ast.CallExpr) bool {
 // metadata. Implements generation@FunctionRegistration: files are searched in
 // the given (filename) order and methods never match, since a method cannot be
 // the function a bare identifier argument names.
-func extractFuncMeta(fset *token.FileSet, files []*ast.File, funcName string, pkgPath string) (*funcInfo, error) {
+func (d *discovery) extractFuncMeta(fset *token.FileSet, files []*ast.File, funcName string, pkgPath string) (*funcInfo, error) {
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -469,7 +473,9 @@ func extractFuncMeta(fset *token.FileSet, files []*ast.File, funcName string, pk
 
 			// Extract parameters and positional args, skipping context.Context.
 			if fn.Type.Params != nil {
-				extractFuncParams(fset, file, fn, info)
+				if err := d.extractFuncParams(fset, file, fn, info); err != nil {
+					return nil, err
+				}
 			}
 
 			return info, nil
@@ -481,12 +487,14 @@ func extractFuncMeta(fset *token.FileSet, files []*ast.File, funcName string, pk
 
 // extractFuncParams extracts parameter and positional arg info from a function
 // declaration, populating info.Params and info.Args. context.Context parameters
-// are skipped.
-func extractFuncParams(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, info *funcInfo) {
+// are skipped. A *venom.Setting[T] parameter is a live flag parameter of
+// type T (parameters@LiveParameterType) and cannot carry @arg.
+func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, info *funcInfo) error {
 	argPos := 0
 
 	for _, field := range fn.Type.Params.List {
 		typeName := typeToString(field.Type)
+		liveType, live := d.liveParamType(file, field.Type)
 
 		// Skip context.Context.
 		if typeName == "context.Context" {
@@ -501,7 +509,11 @@ func extractFuncParams(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, in
 		}
 
 		for _, name := range field.Names {
-			if _, isArg := annotations["arg"]; isArg {
+			_, isArg := annotations["arg"]
+			if live && isArg {
+				return fmt.Errorf("gen: %s: parameter %q: a live parameter cannot be a positional argument", info.FullName, name.Name)
+			}
+			if isArg {
 				// Route to positional arg.
 				a := argInfo{
 					Name:     name.Name,
@@ -547,11 +559,37 @@ func extractFuncParams(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, in
 				if _, ok := annotations["required"]; ok {
 					p.Required = true
 				}
+				if _, ok := annotations["secret"]; ok {
+					p.Secret = true
+				}
+				if live {
+					p.Type, p.Live = liveType, true
+				}
 
 				info.Params = append(info.Params, p)
 			}
 		}
 	}
+	return nil
+}
+
+// liveParamType implements parameters@LiveParameterType: it reports whether
+// expr, a parameter type in file, is a pointer to Setting[T] selected from
+// the file's venom package identifier, and returns T rendered.
+func (d *discovery) liveParamType(file *ast.File, expr ast.Expr) (string, bool) {
+	star, ok := ast.Unparen(expr).(*ast.StarExpr)
+	if !ok {
+		return "", false
+	}
+	idx, ok := ast.Unparen(star.X).(*ast.IndexExpr)
+	if !ok {
+		return "", false
+	}
+	sel, ok := ast.Unparen(idx.X).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Setting" || !d.isVenomPkg(file, sel.X) {
+		return "", false
+	}
+	return typeToString(idx.Index), true
 }
 
 // findParamComment returns the inline comment text for a field, if any.
@@ -772,6 +810,12 @@ func writeGenFile(dir string, pkgName string, infos []*funcInfo) error {
 				}
 				if p.Required {
 					b.WriteString(", Required: true")
+				}
+				if p.Live {
+					b.WriteString(", Live: true")
+				}
+				if p.Secret {
+					b.WriteString(", Secret: true")
 				}
 				b.WriteString("},\n")
 			}

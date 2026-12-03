@@ -60,6 +60,8 @@ RETURN:
   SEE: settings@AppSettings
 - MUST: provide an opt-in read-only config command that reports settings and the layer that supplied each value
   SEE: settings@ConfigCommand
+- MUST: declare settings by command parameters of type *Setting[T] that take a flag and stay live
+  SEE: parameters@LiveParameter
 SIDE-EFFECT:
 - WHEN: code generation is requested for a directory
   MUST: produce venom_gen.go registrations for discovered Execute and Build functions

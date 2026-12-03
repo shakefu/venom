@@ -64,8 +64,8 @@ func (ps *paramSource) resolve(cmd *cobra.Command) {
 	kept := map[string]any{}
 	for _, p := range meta.Params {
 		conv := paramConverter(p.Type)
-		if conv == nil {
-			continue
+		if conv == nil || p.Live {
+			continue // a live parameter resolves as a setting
 		}
 		key := flagToConfigKey(p.FlagName)
 		if ps.v.IsSet(key) {
@@ -78,7 +78,7 @@ func (ps *paramSource) resolve(cmd *cobra.Command) {
 		}
 		val, err := conv(raw)
 		if err != nil {
-			ps.warn(p.FlagName, srcKey, raw, err)
+			ps.warn(p, srcKey, raw, err)
 			continue
 		}
 		kept[key] = val
@@ -89,7 +89,7 @@ func (ps *paramSource) resolve(cmd *cobra.Command) {
 }
 
 // warn logs a rejected source value once per source key and value.
-func (ps *paramSource) warn(flag, srcKey string, raw any, err error) {
+func (ps *paramSource) warn(p ParamMeta, srcKey string, raw any, err error) {
 	id := fmt.Sprintf("%s\x00%T:%#v", srcKey, raw, raw)
 	if ps.warned[id] {
 		return
@@ -99,8 +99,9 @@ func (ps *paramSource) warn(flag, srcKey string, raw any, err error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	b := settingBase{secret: p.Secret, typeName: p.Type} // redacts a @secret parameter's value and error
 	logger.Warn("venom: rejected source value; using the default",
-		"flag", flag, "source_key", srcKey, "value", raw, "error", err)
+		"flag", p.FlagName, "source_key", srcKey, "value", b.redact(raw), "error", b.redactErr(err))
 }
 
 // paramSourceKey implements parameters@ParameterSourceKey: the derivation

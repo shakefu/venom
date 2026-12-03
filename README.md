@@ -92,6 +92,7 @@ Functions become commands. Parameters become flags. Parameters annotated with `@
 | `@short` | Parameter comment | `// @short p` |
 | `@required` | Parameter comment | `// @required` |
 | `@arg` | Parameter comment | `// @arg` |
+| `@secret` | Parameter comment | `// @secret` (see [Secrets](#secrets)) |
 
 <!-- AI-GENERATED -->
 ## Supported parameter types
@@ -148,8 +149,8 @@ plain value, not a live one. A key the source lacks falls through to
 `@default`. A value that does not convert logs one warning and falls through
 to `@default`; the conversion failure itself does not stop the command, but
 normal `@required` validation still applies to the fallback. The warning
-includes the rejected value as is: command parameters cannot be marked secret
-yet, so it is not redacted. A non-zero source value satisfies `@required`.
+includes the rejected value as is, unless the parameter is `@secret` (see
+[Secrets](#secrets)). A non-zero source value satisfies `@required`.
 Only the executing command's parameters are looked up, and never for
 `--help`, `--version`, `help`, `completion` or `man`. Source values are kept
 for the one dispatch and never written into viper, so a value written with
@@ -211,8 +212,8 @@ Settings resolve in this order:
 3. **Dynamic source** — key `myapp.worker.memory`, when a `venom.Source` is attached
 4. **Default** — `SettingSpec.Default`
 
-Settings are not flags (binding a setting to a flag is not supported yet).
-`Execute` and `Build` load the registry before any command runs, after
+A setting declared in code is never a flag; a [live parameter](#live-parameters)
+is a setting that is also a flag. `Execute` and `Build` load the registry before any command runs, after
 `WithCobra`/`WithViper` extensions, so a value an extension `Set`s in viper is
 used too. A value from the environment or config file that fails `Parse` or
 `Validate` fails the command when it runs, before the command function is
@@ -409,6 +410,54 @@ optional `Ready` on a `Source`
 ([shakefu/venom#44](https://github.com/shakefu/venom/issues/44)), both
 proposed, not accepted.
 
+### Live parameters
+
+A command parameter of type `*venom.Setting[T]` is a **live parameter**: the
+function signature declares a setting, and the parameter also gets its flag.
+`T` is one of the supported parameter types. The usual trailing annotations
+declare it (`@secret` marks it secret):
+
+```go
+// @cmd runs the server
+func serve(
+	ctx context.Context,
+	port int, // @default 8080 @desc "port to listen on"
+	workers *venom.Setting[int], // @short w @default 16 @desc "how many workers may run at once"
+) error {
+	workers.OnChange(func(old, new int) { pool.Resize(new) })
+	pool.Resize(workers.Get())
+	// ...
+}
+```
+
+`workers.Get()` resolves flag > environment > config file > dynamic source >
+`@default`, lock-free, and `OnChange` fires when the source changes the value.
+A flag given on the command line **pins** the value: the source cannot change
+it while the command runs, as an environment or config-file value already pins
+a setting. `List` and `Info` report the layer as `flag` (`venom.LayerFlag`).
+
+Names are app-wide, the flag name being the setting key: `--workers` is key
+`workers`, environment variable `MYAPP_WORKERS`, config key `workers` and source
+key `myapp.workers`. `Execute` and `Build` declare every command's live
+parameters on the App's registry before any command runs, so `Settings.List`
+(and a config command built on it) shows them, and `Check` works on them, even
+for commands that are not running. Two commands may declare the same live
+parameter and then share one setting and one handle, as long as type,
+default, description and `@secret` agree; otherwise `Execute`/`Build` fail. A
+live parameter cannot share its name with a `NewSetting` key or with a plain
+parameter of any command, and cannot be `@arg`. `@required` is met when the
+flag is given, or when some layer supplies a nonzero value when the command
+starts.
+
+A bad environment or config-file value for a live parameter does not stop the
+other settings from loading: that setting keeps its previous environment or
+config value (none on the first load) and resolves from the source and
+`@default`, and `Settings.Err()` reports the error. A command that declares the
+parameter fails with that error unless its flag is given, in which case the
+flag wins: `MYAPP_WORKERS=many myapp serve --workers 4` runs with 4 workers.
+Commands that do not declare it are not affected. A bad value for any other
+setting still stops every command as before.
+
 ### Settings in a library
 
 An application's own settings take their names from the app (`MYAPP_…`,
@@ -459,6 +508,12 @@ errors, the conversion or validation error is replaced as a whole by
 quote or split the value. An empty or zero value is shown as it is, so an unset
 secret is still visible. `Get` and `OnChange` see the real value.
 
+The `@secret` parameter annotation does the same for a live parameter. On a
+plain parameter it redacts the value in the rejected-source-value warning and
+replaces the conversion error with `invalid value for T (redacted)`. On
+either, `--help` shows a nonempty `@default` as `****`. The function always
+receives the real value.
+
 ### The config command
 
 `venom.WithConfigCommand("")` adds a built-in, read-only `config` command
@@ -483,8 +538,8 @@ printed Go-quoted (`"a\tb"`) so each setting stays on one line; `--json` keeps
 the raw value. `Search paths` lists what venom configured (`WithConfigPaths`
 and `WithConfigName`, or their defaults); a directory an extension adds to
 viper directly is not listed, though `Config file` names the file viper
-actually read. Secrets are redacted as in `List`. Settings only: flags are not
-listed. The command never writes the config file or the source, and it runs
+actually read. Secrets are redacted as in `List`. Live parameters are settings and are
+listed; plain command parameters are not yet (#46). The command never writes the config file or the source, and it runs
 even when a bad environment or config-file value blocks other commands: it
 then prints
 `Load error: …` above the values the registry holds (the defaults, if no load

@@ -104,6 +104,8 @@ RETURN:
 - WHEN: the App has a Source
   MUST: resolve the executing command's flag parameters from the Source in that same PersistentPreRunE hook, after binding them
   CONFORMS: parameters@ParameterSource
+- MUST: pin the executing command's live parameters to the flags given on the command line in that same PersistentPreRunE hook, after binding them
+  USES: parameters@LiveFlagPin
 - USES: naming@EnvironmentKeyDerivation
 ERROR:
 - WHEN: viper returns a config-file error other than viper.ConfigFileNotFoundError
@@ -244,12 +246,14 @@ content: |
      when cobra runs it during dispatch, after extensions have been applied.
   6. Apply extensions in declaration order, aborting on the first callback error.
      Then, when the config command was added, abort if another top-level command now
-     has its name as a name or alias. Then load the App's settings registry with the App
-     configuration and this viper instance, aborting on a name collision. Any other load
-     error is kept, and the hook installed in step 5 returns it for a command that is not
-     help, version, completion or the config command instead of nil. Otherwise, when the
-     App has a Source, the hook resolves the executing command's flag parameters from it
-     before returning nil.
+     has its name as a name or alias. Then declare every command's live parameters on
+     the App's settings registry and load it with the App configuration and this viper
+     instance, aborting on a live parameter declaration error or a name collision. Any
+     other load error is kept, and the hook installed in step 5 returns it for a command
+     that is not help, version, completion or the config command instead of nil.
+     Otherwise the hook pins the executing command's live parameters to the flags given
+     on the command line and, when the App has a Source, resolves its other flag
+     parameters from it, before returning nil.
   7. Return the root, viper instance, and resolved version.
   On every error path, return nil artifacts and an empty version to the caller of the
   preparation helper.

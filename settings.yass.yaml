@@ -146,7 +146,10 @@ ERROR:
 - WHEN: a secret setting's environment or config-file value fails conversion or validation
   MUST: report the redacted error in place of the cause
   USES: SecretRedaction
-- WHEN: Load returns an error
+- WHEN: every setting whose environment or config-file value fails conversion or validation was declared by a live parameter, and nothing else fails
+  MUST: apply the load as LiveValueErrors states while returning that error
+  USES: LiveValueErrors
+- WHEN: Load returns an error and the load is not one LiveValueErrors applies
   MUST-NOT: change any resolved value or the attached source
 SIDE-EFFECT:
 - MUST: record the outcome so Settings.Err returns the error of the most recent load, or nil after a successful one
@@ -212,6 +215,9 @@ RETURN:
   MUST: return true
 - WHEN: an App preparation loaded the registry, including one whose value error it deferred
   MUST: return true
+- WHEN: a load applied as LiveValueErrors states, whatever error it returned
+  MUST: return true
+  USES: LiveValueErrors
 - WHEN: no load has applied, because none ran or each one failed as a direct call or on a name collision
   MUST: return false
 INVARIANT:
@@ -247,19 +253,21 @@ INPUT:
 SIDE-EFFECT:
 - MUST: load the registry with the App's configuration and the viper instance preparation created, after extensions have been applied
   SEE: runtime@AppPreparation
+- MUST: declare the live parameters of every command passed to Execute or Build on the registry before checking names and loading it
+  SEE: parameters@LiveParameter
 - WHEN: the registry has no settings and no source is configured
   MUST-NOT: change any observable behavior of Execute or Build
 ERROR:
-- WHEN: a full setting key equals a flag name of any command passed to Execute or Build, or a flag name is a dotted-path prefix of a full setting key
+- WHEN: a full setting key equals a flag name of any command passed to Execute or Build, or a flag name is a dotted-path prefix of a full setting key, the flag being any but a live parameter that declares that setting
   MUST: return the flag_collision error from preparation
   USES: SettingErrors
-- WHEN: a setting derives the same environment name as a flag under the App's configuration
+- WHEN: a setting derives the same environment name as a flag under the App's configuration, the flag being any but a live parameter that declares that setting
   MUST: return the flag_env_collision error from preparation
   USES: SettingErrors
 - WHEN: two settings derive the same environment name or source key under the App's configuration
   MUST: return that collision error from preparation
   SEE: Settings.Load
-- WHEN: a Source is configured and the source key of a flag parameter of any command passed to Execute or Build equals a setting's source key under the App's configuration
+- WHEN: a Source is configured and the source key of a flag parameter of any command passed to Execute or Build equals a setting's source key under the App's configuration, the flag being any but a live parameter that declares that setting
   MUST: return the flag_source_collision error from preparation
   USES: SettingErrors
 - WHEN: a Source is configured and, under the App's configuration, a flag parameter's source key is a dotted-path prefix of a setting's source key or a setting's source key is a dotted-path prefix of a flag parameter's source key
@@ -268,12 +276,15 @@ ERROR:
 - WHEN: one setting and one flag meet the conditions of more than one of flag_collision, flag_env_collision, flag_source_collision and flag_source_prefix
   MUST: return only the first of those errors in that order
   USES: SettingErrors
+- WHEN: a live parameter cannot be declared on the registry
+  MUST: return that error from preparation
+  SEE: parameters@LiveParameter
 - WHEN: no Source is configured
   MUST-NOT: return a flag_source_collision or flag_source_prefix error, because an App that reads no source cannot be confused by them and checking would break apps that work today
   USES: SettingErrors
 - WHEN: loading the registry fails for any other reason, such as a bad environment or config-file value
   MUST-NOT: fail preparation, so Build returns its artifacts and help, version and completion keep working
-- WHEN: loading the registry failed during preparation and cobra runs the root PersistentPreRunE for a command outside DeferredLoadExemptions and outside the built-in config command's subtree
+- WHEN: loading the registry failed during preparation without applying, and cobra runs the root PersistentPreRunE for a command outside DeferredLoadExemptions and outside the built-in config command's subtree
   MUST: return the load error from that hook, so the command function never runs
   USES: DeferredLoadExemptions
 - WHEN: loading the registry failed during preparation and the executing command is in DeferredLoadExemptions
@@ -282,11 +293,17 @@ ERROR:
 - WHEN: loading the registry failed during preparation and the executing command is the built-in config command or a descendant of it
   MUST-NOT: return the load error
   SEE: ConfigCommand
+- WHEN: the load during preparation applied as LiveValueErrors states and the executing command declares none of the live parameters whose values it rejected
+  MUST-NOT: return the load error or any recorded live value error from the root PersistentPreRunE
+  USES: LiveValueErrors
+- WHEN: the load during preparation applied as LiveValueErrors states and the executing command declares a live parameter whose value it rejected
+  MUST: judge that parameter's recorded error by the live parameter dispatch rules
+  SEE: parameters@LiveParameter::ERROR
 INVARIANT:
 - MUST: leave the load error available through Settings.Err for embedders that use Build without dispatching
   SEE: Settings.Err
 - MUST-NOT: change the replacer, keys, environment names or binding of existing flags
-- MUST-NOT: bind settings to command-line flags
+- MUST-NOT: bind a setting declared by DefineSetting or NewSetting to a command-line flag
   USES: SettingsDecisions
 ---
 spec: ConfigCommand
@@ -324,7 +341,7 @@ RETURN:
   SEE: runtime@ConfigurationProcedure
 - WHEN: the registry's most recent load failed
   MUST: report that load error alongside the settings, and return nil from bare config, list and get so the listing stays usable
-- MUST-NOT: report command parameters or flags, because this version reports settings only
+- MUST-NOT: report plain command parameters, because this version reports settings only and a live parameter is a setting
 - WHEN: config check is given a VALUE that Settings.Check accepts for KEY
   MUST: report that the value is accepted and return nil
 - MUST-NOT: list a search directory an extension added to the App's viper instance directly, because viper exposes no way to read its search paths
@@ -446,14 +463,18 @@ content: |
     or SetDefault).
     Convert and validate it; failure is a load error.
   Resolution, at load time and on every source notification for the key:
-    1. A viper-layer value captured at the last load wins.
+    0. A flag pin set on a live parameter by the parameters LiveFlagPin procedure wins,
+       with layer flag.
+    1. Otherwise a viper-layer value captured at the last load wins.
     2. Otherwise, when a source is attached and Lookup(source key) reports ok, convert
        and validate that value. On success use it with layer source. On failure keep
        the current value and layer and warn as SourceUpdate states.
     3. Otherwise use the declared default with layer default.
   Store the result atomically. Compare the old and new values with reflect.DeepEqual
   to decide whether OnChange fires.
-  Flags are not a settings layer in this version.
+  The flag layer exists only for live parameters, settings declared by a command
+  parameter of type *Setting[T]; a setting declared by DefineSetting or NewSetting is
+  never bound to a flag.
 ---
 design: BuiltinConversions
 type: catalog
@@ -515,7 +536,9 @@ content: |
   Default: the declared default as a T stored in an any, redacted for a secret setting.
   Value: the current resolved value as a T stored in an any, redacted for a secret setting.
   Secret: whether the setting is secret.
-  Layer: one of default, source, config, env or viper.
+  Layer: one of flag, env, config, viper, source or default, the constants LayerFlag,
+  LayerEnv, LayerConfig, LayerViper, LayerSource and LayerDefault; flag only for a live
+  parameter pinned by its command-line flag.
 ---
 design: SettingPanics
 type: catalog
@@ -628,7 +651,7 @@ content: |
   A setting object:
     key, env, config_key, source_key, type, description   strings
     default, value   values formatted by ConfigValueFormat
-    layer            string, one of default, source, config, env or viper
+    layer            string, one of default, source, config, env, viper or flag
     secret           boolean
   check writes one object:
     key    string, the full setting key, or KEY as given when it names no setting
@@ -661,6 +684,30 @@ content:
   config_name_invalid:
     message: "venom: config command name %q is not a single command word"
 ---
+design: LiveValueErrors
+type: algorithm
+content: |
+  Applies to a load in which at least one environment or config-file value fails
+  conversion or validation, every setting whose value fails was declared by a live
+  parameter, and nothing else fails: no config-file, WithViper or name error and no
+  failing value of any other setting.
+  Each failing setting keeps the environment or config-file value, with its layer, that
+  the previous applied load gave it, or has none when no earlier load gave it one.
+  Viper presents the environment and the config file as one merged value, so a config-file
+  value below a rejected environment value is not read.
+  The setting then resolves by SettingPrecedence from its flag pin, that kept value, the
+  Source and its default.
+  The rest of the load applies as a load that returned nil does: every other setting
+  takes its new values and resolves, the previous source subscription is cancelled, the
+  Source is attached and subscribed, and the registry counts as loaded.
+  The load still returns the error Settings.Load builds for the failing values, Err
+  returns it, and the registry records each failing setting's own error by setting key,
+  replacing the records of the previous applied load.
+  A load that applies with no failing value clears every record.
+  A load that LiveValueErrors does not apply, and that fails, applies nothing and leaves
+  the records unchanged; its error covers every failing setting, live parameters'
+  included.
+---
 design: SecretRedaction
 type: algorithm
 content: |
@@ -679,10 +726,10 @@ content: |
 design: SettingsDecisions
 type: constraint
 content: |
-  Declaration is a generic Go API, not an annotation. A setting has no function
-  parameter to hang an annotation on, a typed handle gives compile-time types and a
-  cheap Get, and libraries that never run codegen can declare settings. An annotation
-  form that generates DefineSetting calls can be added later on top of this API.
+  Declaration is a generic Go API. A typed handle gives compile-time types and a cheap
+  Get, and libraries that never run codegen can declare settings. A command parameter
+  of type *Setting[T], a live parameter, is the annotation form: the function signature
+  declares the setting, with the flag name as its app-wide key.
   Registries are values. Settings is a type, and a package default registry backs
   NewSetting and LoadSettings, matching the global command registry. Libraries declare
   on the default registry at package init; an App loads it during preparation and a
@@ -694,13 +741,13 @@ content: |
   Environment and config-file values are read through the App's viper instance at load
   time and snapshotted, so there is one resolution path for env and config and no viper
   access after the load.
-  Binding a setting to a command-line flag is deferred. Flags are per command and bound
-  only for the executing command; a settings-to-flag bridge needs a decision about
-  which commands expose which settings.
+  Only live parameters bind a setting to a command-line flag, because the command that
+  exposes the flag is the one whose signature declares it. A flag pins the value for the
+  run, as an environment value does. Settings declared in code stay flag-free.
   The built-in config command is opt-in through WithConfigCommand, because venom's
   command tree otherwise holds only the application's own functions and an existing
-  tree must not change. It is read-only and reports settings only; command parameters
-  may join the listing in a follow-up, tracked in shakefu/venom#46. It is added before WithCobra extensions
+  tree must not change. It is read-only and reports settings, live parameters included; plain command
+  parameters may join the listing in a follow-up, tracked in shakefu/venom#46. It is added before WithCobra extensions
   run and found with ConfigCommand, so an application extends it with commands that
   write to its own store, such as a set subcommand. It is exempt from a deferred load
   error, because a user debugging a bad value needs it, and it reports that error with

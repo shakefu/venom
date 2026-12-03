@@ -39,4 +39,14 @@ func init() {
 			{Name: "extra", Type: "[]string", Position: 2, Cardinality: venom.ArgVariadic, Desc: "additional files"},
 		},
 	})
+	venom.Register(&venom.FuncMeta{
+		FullName:    "main.work",
+		CommandPath: []string{"work"},
+		Description: "runs the workers",
+		Params: []venom.ParamMeta{
+			{Name: "workers", Type: "int", FlagName: "workers", Short: "w", Default: "16", Desc: "how many workers may run at once", Live: true},
+			{Name: "token", Type: "string", FlagName: "token", Desc: "API token", Required: true, Live: true, Secret: true},
+			{Name: "password", Type: "string", FlagName: "password", Default: "hunter2", Desc: "database password", Secret: true},
+		},
+	})
 }

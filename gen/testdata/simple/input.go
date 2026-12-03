@@ -43,6 +43,16 @@ func copyFiles(
 	return nil
 }
 
+// @cmd runs the workers
+func work(
+	ctx context.Context,
+	workers *venom.Setting[int], // @short w @default 16 @desc "how many workers may run at once"
+	token *venom.Setting[string], // @secret @required @desc "API token"
+	password string, // @secret @default hunter2 @desc "database password"
+) error {
+	return nil
+}
+
 func main() {
-	venom.Execute(serve, initProject, version, copyFiles)
+	venom.Execute(serve, initProject, version, copyFiles, work)
 }

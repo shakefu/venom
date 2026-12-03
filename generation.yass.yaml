@@ -24,6 +24,7 @@ ERROR:
 - WHEN: the input directory of a non-main package inside a module cannot be resolved to an absolute path
   MUST: 'return an error prefixed by "gen: resolving directory %s: " with the directory and wrapped error'
 - CONFORMS: FunctionRegistration::ERROR
+- CONFORMS: parameters@ParameterExtraction::ERROR
 SIDE-EFFECT:
 - MUST: write venom_gen.go into the input directory for each parsed package containing discovered function names
 - WHEN: one directory holds several such packages
@@ -57,6 +58,7 @@ RETURN:
 ERROR:
 - WHEN: no function declaration without a receiver has the discovered identifier as its name in the package's parsed files
   MUST: 'return an error formatted as "gen: function %q not found in source files" with that identifier'
+- CONFORMS: parameters@ParameterExtraction::ERROR
 ---
 spec: AnnotationParsing
 INPUT:
@@ -150,7 +152,9 @@ content: |
   Populate FullName, CommandPath, and Description for every registration.
   Omit Params when empty and PositionalArgs when empty.
   Within those lists, emit Name, Type, FlagName, Position, and Cardinality as applicable,
-  and emit Short, Default, Desc, and Required only when nonempty or true.
+  and emit Short, Default, Desc, Required, Live, and Secret only when nonempty or true,
+  in that order after FlagName, so a function with no live or secret parameter
+  generates the same source as before those fields existed.
   Use venom.ArgRequired, venom.ArgOptional, and venom.ArgVariadic for cardinality.
   Format the complete source with go/format unless the formatting fallback applies.
 ---
@@ -162,7 +166,7 @@ content: |
   Scan Unicode runes for @. Read a tag from after @ until whitespace, another @, or end
   of input. Ignore an empty tag.
   Skip whitespace after the tag.
-  Store required with value "true" without consuming a following value.
+  Store required and secret with value "true" without consuming a following value.
   For any other tag followed by another @ or end of input, store an empty value.
   For a value beginning with a double quote, store the runes between that quote and the
   next double quote, excluding both, without escape processing; an unterminated value
@@ -170,5 +174,5 @@ content: |
   Otherwise store bare text through the next @ or end of input, trimmed of surrounding
   whitespace.
   Continue scanning after the value. When a tag repeats, the last parsed value wins.
-  Parameter metadata consumes only short, default, desc, required, and arg. Function
+  Parameter metadata consumes only short, default, desc, required, secret, and arg. Function
   metadata consumes only cmd.

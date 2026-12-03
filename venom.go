@@ -155,7 +155,8 @@ func (a *App) prepare(fns []interface{}) (*cobra.Command, *viper.Viper, string, 
 
 	cfg := a.cfg                             // capture for closure
 	params := newParamSource(&cfg, v, metas) // see parameters@ParameterSource
-	root := buildCommandTree(a.cfg.appName, metas, v, params.take)
+	reg := a.cfg.registry()
+	root := buildCommandTreeLive(a.cfg.appName, metas, v, params.take, reg.liveHandle)
 	configCmd, err := addConfigCommand(&a.cfg, root, v)
 	if err != nil {
 		return nil, nil, "", err
@@ -169,11 +170,20 @@ func (a *App) prepare(fns []interface{}) (*cobra.Command, *viper.Viper, string, 
 	var settingsErr error
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		bindCommandFlags(&cfg, v, cmd, metas)
-		if inCommand(cmd, configCmd) {
-			return nil // the config command reports the load error itself
+		inConfig := inCommand(cmd, configCmd) // the config command reports load errors itself
+		if !inConfig {
+			if err := settingsRunError(cmd, settingsErr); err != nil {
+				return err
+			}
+			if err := reg.liveRunError(metas, cmd); err != nil {
+				return err // see parameters@LiveParameter::ERROR
+			}
 		}
-		if err := settingsRunError(cmd, settingsErr); err != nil {
-			return err
+		// Pinning also clears a pin left by an earlier dispatch of a reused
+		// tree, so the config command lists current values.
+		reg.pinLiveFlags(metas, cmd) // see parameters@LiveFlagPin
+		if inConfig {
+			return nil
 		}
 		params.resolve(cmd)
 		return nil
