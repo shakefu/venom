@@ -50,7 +50,8 @@ func newRootCmd() *cobra.Command {
 			if len(args) > 0 {
 				dir = args[0]
 			}
-			return gen.Generate(dir)
+			// Skipped-call warnings go to standard error (cli@GenerateCommand).
+			return gen.GenerateWithWarnings(dir, cmd.ErrOrStderr())
 		},
 	}
 
