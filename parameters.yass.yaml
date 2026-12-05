@@ -12,6 +12,8 @@ INPUT:
 - MUST: accept a Go function parameter list and the source file's comments
 - MUST: consume the annotations AnnotationCatalog catalogues
   USES: AnnotationCatalog
+- MUST: accept for each declared name only a type SupportedParameterTypes allows for the parameter's role
+  USES: SupportedParameterTypes
 RETURN:
 - MUST: skip every parameter whose rendered type is context.Context wherever it appears
 - MUST: take a field's annotations from the first comment that begins on the same source line as the field's first token, applying them to every name that field declares
@@ -19,7 +21,7 @@ RETURN:
   MUST: apply that same first comment to each of them, ignoring later comments on the line
 - MUST-NOT: read annotations from a comment on the line above a parameter
 - WHEN: a non-context parameter carries no arg annotation
-  MUST: emit flag metadata for every declared name, including unsupported type strings
+  MUST: emit flag metadata for every declared name
   SEE: FlagParameter
 - WHEN: a non-context parameter whose type is not a live parameter type carries an arg annotation
   MUST: emit positional metadata for every declared name with consecutive zero-based positions
@@ -29,17 +31,32 @@ RETURN:
   USES: LiveParameterType
 - WHEN: a non-context parameter's type is not a live parameter type
   MUST-NOT: set Live in its metadata
+- MUST: render every parameter type by TypeRendering
+  USES: TypeRendering
 ERROR:
 - WHEN: a parameter whose type is a live parameter type carries an arg annotation
   MUST: 'return an error formatted as "gen: %s: parameter %q: a live parameter cannot be a positional argument" with the FullName of the function and the parameter name'
 - WHEN: extraction returns an error for a function of a package
   MUST-NOT: write the generated file of that package
+- WHEN: a flag parameter that is not live has a rendered type SupportedParameterTypes does not allow for a flag
+  MUST: return the unsupported_flag_type error
+  USES: ExtractionErrors
+- WHEN: a live parameter has a type argument SupportedParameterTypes does not allow for a live parameter
+  MUST: return the unsupported_live_type error
+  USES: ExtractionErrors
+- WHEN: a positional parameter has a rendered type SupportedParameterTypes does not allow for a positional argument
+  MUST: return the unsupported_positional_type error
+  USES: ExtractionErrors
+- WHEN: more than one check fails for a function
+  MUST: return only the error of the first failing check in ExtractionChecks order
+  USES: ExtractionChecks
 INVARIANT:
 - MUST-NOT: enforce context-first placement, a return signature, or positional structural invariants during extraction
+- MUST-NOT: emit metadata for a parameter field that declares no name, or check its type
 ---
 spec: FlagParameter
 INPUT:
-- MUST: accept a non-context parameter carrying no arg annotation and any rendered type
+- MUST: accept flag metadata of a non-context parameter carrying no arg annotation, with any Type string, because metadata can be registered without the generator
 - MUST: support the runtime behaviors ParameterTypes catalogues
   USES: ParameterTypes
 RETURN:
@@ -67,7 +84,7 @@ ERROR:
 ---
 spec: PositionalParameter
 INPUT:
-- MUST: accept a non-context parameter carrying an arg annotation and any rendered type
+- MUST: accept positional metadata of a non-context parameter carrying an arg annotation, with any Type string, because metadata can be registered without the generator
 RETURN:
 - MUST: represent the parameter with the shape PositionalMetadata defines
   USES: PositionalMetadata
@@ -75,7 +92,7 @@ RETURN:
 - MUST: derive Cardinality by PositionalCardinality
   USES: PositionalCardinality
 INVARIANT:
-- MUST-NOT: reject invalid positional metadata until generated init code calls Register
+- MUST-NOT: reject a violation of the positional invariants PositionalValidation owns until generated init code calls Register
   SEE: registry@PositionalValidation
 ---
 spec: ValueResolution
@@ -294,9 +311,8 @@ type: schema
 format: text
 content: |
   Name: Go parameter name.
-  Type: rendered Go type string. Only identifiers, pkg.Name selectors, []T, and *T
-  render as Go source; any other type expression renders as its go/ast node type name
-  (for example "*ast.MapType" or "*ast.Ellipsis"), and an array renders as "[?]T".
+  Type: the Go type as TypeRendering renders it. Generated metadata carries only a type
+  SupportedParameterTypes allows for a flag.
   FlagName: derived kebab-case flag name.
   Short: short annotation text, emitted only when nonempty.
   Default: default annotation text, emitted only when nonempty.
@@ -312,7 +328,8 @@ type: schema
 format: text
 content: |
   Name: Go parameter name.
-  Type: rendered Go type string.
+  Type: the Go type as TypeRendering renders it. Generated metadata carries only a type
+  SupportedParameterTypes allows for a positional argument.
   Position: consecutive zero-based position among positional parameters.
   Cardinality: required, optional, or variadic.
   Default: default annotation text, emitted only when nonempty.
@@ -321,11 +338,83 @@ content: |
 design: PositionalCardinality
 type: algorithm
 content: |
-  Select variadic when the rendered type begins with "[]", regardless of the element type.
+  Select variadic when the rendered type is []string, which is also how TypeRendering
+  renders a ...string parameter.
   Otherwise select required when the required annotation is present.
   Otherwise select optional.
-  A non-[]string variadic is therefore generated successfully but rejected later by
-  Register's positional validation.
+  Any other slice type never reaches this choice, because extraction rejects it by
+  SupportedParameterTypes. Register's variadic_not_slice check remains for metadata
+  registered without the generator.
+---
+design: TypeRendering
+type: algorithm
+content: |
+  Render a parameter's type expression as text:
+  1. Remove any parentheses enclosing the whole expression.
+  2. A variadic parameter type ...T renders as "[]" followed by T rendered by these
+     same steps, so ...string renders as []string.
+  3. Any other expression renders as single-line Go source in the form
+     go/types.ExprString gives it: an identifier as its name, a qualified identifier as
+     pkg.Name with the package identifier the file writes, a slice as []T, a pointer as
+     *T, a map as map[K]V, an array as [N]T, and so on for every Go type expression.
+  The rendering is textual. No type checker runs, so a type alias, a named type or an
+  import renamed in the file renders as written and is compared as written.
+---
+design: SupportedParameterTypes
+type: algorithm
+content: |
+  The one statement of which parameter types the generator and the runtime support.
+  Types are compared as rendered text, exactly, against the names of the ParameterTypes
+  catalogue: string, int, int64, float64, bool, []string and time.Duration. The
+  settings BuiltinConversions catalogue lists the same seven names.
+  By role:
+  - A flag parameter, one that carries no arg annotation and is not live, supports
+    every ParameterTypes name.
+  - A live parameter supports a type argument that is a settings BuiltinConversions
+    name, compared as TypeRendering renders the type argument.
+  - A positional parameter, one that carries an arg annotation, supports every
+    ParameterTypes name. []string makes it the variadic argument; each other name is a
+    scalar argument.
+  Everything else is unsupported in every role, including other slices, pointers other
+  than a live parameter type, maps, arrays, channels, functions, structs, interfaces,
+  type parameters and named types, even one whose underlying type is supported.
+  context.Context is not a parameter type in this sense: extraction skips it before
+  any role is assigned.
+  The generator enforces this during extraction and writes no generated file for a
+  package with a violation. The runtime enforces the same sets on whatever metadata is
+  registered, which matters only for metadata registered without the generator: a flag
+  type outside ParameterTypes registers no flag and fails when the command runs, a
+  live Type outside BuiltinConversions fails preparation, a non-variadic positional
+  type outside the scalar names fails when the command runs, and a variadic positional
+  type other than []string panics in Register.
+---
+design: ExtractionChecks
+type: algorithm
+content: |
+  Extraction checks one function at a time and stops at the first failing check, whose
+  error Generate returns; no later check runs and no generated file is written for the
+  package.
+  Walk the parameter fields in declaration order, skipping context.Context fields and
+  fields that declare no name. For each declared name of a field, in order, apply in
+  this order:
+    1. A live parameter type with an arg annotation: the live-positional error.
+    2. The parameter's type against SupportedParameterTypes for its role:
+       unsupported_live_type for a live parameter, unsupported_positional_type for a
+       positional parameter, unsupported_flag_type otherwise.
+  The error of each check is the one ParameterExtraction's ERROR slot assigns to it.
+---
+design: ExtractionErrors
+type: catalog
+content:
+  unsupported_flag_type:
+    message: "gen: %s: parameter %q: unsupported type %q for a flag; use string, int, int64, float64, bool, []string or time.Duration"
+    arguments: FullName of the function, parameter name, rendered type
+  unsupported_live_type:
+    message: "gen: %s: parameter %q: unsupported type %q for a live parameter; use *venom.Setting[T] with T one of string, int, int64, float64, bool, []string or time.Duration"
+    arguments: FullName of the function, parameter name, rendered parameter type including the pointer and Setting
+  unsupported_positional_type:
+    message: "gen: %s: parameter %q: unsupported type %q for a positional argument; use string, int, int64, float64, bool or time.Duration, or []string for the variadic argument"
+    arguments: FullName of the function, parameter name, rendered type
 ---
 design: FlagValueResolution
 type: algorithm
@@ -457,10 +546,12 @@ content: |
   explicit import name of "github.com/shakefu/venom", or venom when there is none, and
   not an identifier the file declares itself.
   Setting reached through a dot import, a type alias or a type declared in the package
-  is not recognized; such a parameter renders as FlagMetadata renders any other type.
-  The emitted Type is the type argument rendered as FlagMetadata renders a type. Every
-  type argument is accepted during generation; the runtime rejects one outside the
-  settings BuiltinConversions catalogue.
+  is not recognized; such a parameter is treated as any other type, which
+  SupportedParameterTypes makes unsupported.
+  The emitted Type is the type argument as TypeRendering renders it. Generation
+  rejects a type argument outside the settings BuiltinConversions catalogue, as
+  SupportedParameterTypes states; the runtime rejects one in metadata registered
+  without the generator.
   Live and Type together keep the generated source of a function with no live
   parameter byte-for-byte unchanged.
 ---

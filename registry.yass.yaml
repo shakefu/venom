@@ -29,7 +29,10 @@ INPUT:
 RETURN:
 - WHEN: the function's runtime-qualified name, taken verbatim from runtime.FuncForPC, is registered
   MUST: return its registered metadata pointer
-- MUST: assign the supplied function value to the returned metadata's Func field
+- WHEN: the supplied function is not variadic
+  MUST: assign the supplied function value to the returned metadata's Func field
+- WHEN: the supplied function is variadic
+  MUST: assign to the returned metadata's Func field a function with the same parameters and results whose final parameter is the slice []T in place of ...T, and which calls the supplied function with that slice's elements as its variadic arguments
 ERROR:
 - WHEN: the supplied value is not a function
   MUST: 'panic with "venom: expected a function, got %T" using the supplied value''s type'
@@ -38,6 +41,9 @@ ERROR:
 - WHEN: no metadata is registered under the function's runtime-qualified name
   MUST: return the unregistered_metadata error with that name
   USES: MetadataLookupFailures
+INVARIANT:
+- MUST: leave Func callable by reflection with exactly one value per parameter, because dispatch passes a variadic parameter's values as one []string
+  SEE: parameters@TypeRendering
 ---
 spec: PositionalValidation
 INPUT:
