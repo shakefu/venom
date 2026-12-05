@@ -2,6 +2,7 @@ package gen
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ func generateSources(t *testing.T, sources map[string]string) (string, error) {
 			t.Fatalf("writing %s: %v", name, err)
 		}
 	}
-	genErr := Generate(dir)
+	genErr := GenerateWithWarnings(dir, io.Discard)
 	out, err := os.ReadFile(filepath.Join(dir, "venom_gen.go"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("reading generated file: %v", err)
