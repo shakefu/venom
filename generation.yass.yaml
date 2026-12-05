@@ -51,7 +51,7 @@ RETURN:
   MUST: use the last cmd value as Description
 - WHEN: no cmd value is available
   MUST: leave Description empty
-- MUST: extract flag and positional metadata without validating the function signature
+- MUST: extract flag and positional metadata from the function's parameter list
   CONFORMS: parameters@ParameterExtraction
 - MUST: represent the generated source with the shape GeneratedFileShape defines
   USES: GeneratedFileShape
