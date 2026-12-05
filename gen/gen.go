@@ -616,8 +616,34 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 					p.Type, p.Live = liveType, true
 				}
 
+				if err := checkFlagParam(info, p); err != nil {
+					return err
+				}
 				info.Params = append(info.Params, p)
 			}
+		}
+	}
+	return nil
+}
+
+// checkFlagParam applies the flag checks of parameters@ExtractionChecks to p
+// against the flag parameters info already holds: metadata pflag or cobra
+// would only reject once the program runs is a generator error instead.
+func checkFlagParam(info *funcInfo, p paramInfo) error {
+	if len(p.Short) > 1 || (len(p.Short) == 1 && p.Short[0] >= 0x80) {
+		return fmt.Errorf("gen: %s: parameter %q: @short %q must be exactly one ASCII character", info.FullName, p.Name, p.Short)
+	}
+	if p.FlagName == "help" && p.Type != "bool" {
+		return fmt.Errorf("gen: %s: parameter %q: flag name \"help\" needs type bool, got %q; rename the parameter", info.FullName, p.Name, p.Type)
+	}
+	for _, earlier := range info.Params {
+		if earlier.FlagName == p.FlagName {
+			return fmt.Errorf("gen: %s: parameters %q and %q both derive the flag name %q; rename one", info.FullName, earlier.Name, p.Name, p.FlagName)
+		}
+	}
+	for _, earlier := range info.Params {
+		if p.Short != "" && earlier.Short == p.Short {
+			return fmt.Errorf("gen: %s: parameters %q and %q both use @short %q", info.FullName, earlier.Name, p.Name, p.Short)
 		}
 	}
 	return nil

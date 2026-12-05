@@ -54,6 +54,18 @@ ERROR:
 - WHEN: SharedCommentLine finds two parameter fields that would share the annotations of one comment
   MUST: return the shared_comment error
   USES: ExtractionErrors
+- WHEN: a flag parameter's short annotation value is longer than one byte or is one byte outside ASCII
+  MUST: return the short_too_long error
+  USES: ExtractionErrors
+- WHEN: a flag parameter derives the flag name help and its metadata Type is not bool
+  MUST: return the help_not_bool error
+  USES: ExtractionErrors
+- WHEN: two flag parameters of one function, live or not, derive the same flag name
+  MUST: return the duplicate_flag error
+  USES: ExtractionErrors
+- WHEN: two flag parameters of one function, live or not, carry the same nonempty short annotation value
+  MUST: return the duplicate_short error
+  USES: ExtractionErrors
 INVARIANT:
 - MUST-NOT: enforce context-first placement, a return signature, or positional structural invariants during extraction
 - MUST-NOT: emit metadata for a parameter field that declares no name, or check its type
@@ -406,6 +418,23 @@ content: |
     2. The parameter's type against SupportedParameterTypes for its role:
        unsupported_live_type for a live parameter, unsupported_positional_type for a
        positional parameter, unsupported_flag_type otherwise.
+  A positional parameter is checked no further: it registers no flag, so its name and
+  any short annotation it carries collide with nothing. For a flag parameter, live or
+  not, continue with:
+    3. short_too_long when its short annotation value is not empty and is not exactly
+       one ASCII character, which is one byte below 0x80. pflag panics on such a
+       shorthand while the command tree is built.
+    4. help_not_bool when its derived flag name is help and its metadata Type, the
+       type argument for a live parameter, is not bool. Such a flag registers, cobra
+       then adds no help flag of its own, and every run fails reading help as a bool.
+    5. duplicate_flag when an earlier flag parameter of the function derives the same
+       flag name, naming the earliest such parameter first. pflag panics on the second
+       registration.
+    6. duplicate_short when its short annotation value is not empty and an earlier
+       flag parameter of the function carries the same value, naming the earliest such
+       parameter first. pflag panics on the second registration.
+  Flag names and shorthands are compared within one function only; the same name on
+  two commands is two flags on two commands.
   The error of each check is the one ParameterExtraction's ERROR slot assigns to it.
 ---
 design: SharedCommentLine
@@ -432,6 +461,18 @@ content: |
 design: ExtractionErrors
 type: catalog
 content:
+  short_too_long:
+    message: "gen: %s: parameter %q: @short %q must be exactly one ASCII character"
+    arguments: FullName of the function, parameter name, short annotation value
+  help_not_bool:
+    message: "gen: %s: parameter %q: flag name \"help\" needs type bool, got %q; rename the parameter"
+    arguments: FullName of the function, parameter name, metadata Type
+  duplicate_flag:
+    message: "gen: %s: parameters %q and %q both derive the flag name %q; rename one"
+    arguments: FullName of the function, name of the earlier parameter, name of the later parameter, flag name
+  duplicate_short:
+    message: "gen: %s: parameters %q and %q both use @short %q"
+    arguments: FullName of the function, name of the earlier parameter, name of the later parameter, short annotation value
   shared_comment:
     message: "gen: %s: parameters %q and %q both begin on line %d and would share the annotations of one comment; declare each annotated parameter on its own line"
     arguments: FullName of the function, first declared name of the first field on the line, first declared name of the second field on the line, the line number
