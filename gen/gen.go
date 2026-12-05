@@ -516,6 +516,16 @@ const (
 func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, info *funcInfo) error {
 	argPos := 0
 
+	// Fields that take annotations, grouped by the source line they begin on
+	// (parameters@SharedCommentLine).
+	sameLine := make(map[int][]*ast.Field)
+	for _, field := range fn.Type.Params.List {
+		if len(field.Names) > 0 && renderType(field.Type) != "context.Context" {
+			line := fset.Position(field.Pos()).Line
+			sameLine[line] = append(sameLine[line], field)
+		}
+	}
+
 	for _, field := range fn.Type.Params.List {
 		typeName := renderType(field.Type)
 		liveType, live := d.liveParamType(file, field.Type)
@@ -530,6 +540,12 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 		annotations := make(map[string]string)
 		if comment != "" {
 			annotations = parseAnnotations(comment)
+		}
+
+		line := fset.Position(field.Pos()).Line
+		if shared := sameLine[line]; len(shared) > 1 && hasParamAnnotation(annotations) {
+			return fmt.Errorf("gen: %s: parameters %q and %q both begin on line %d and would share the annotations of one comment; declare each annotated parameter on its own line",
+				info.FullName, shared[0].Names[0].Name, shared[1].Names[0].Name, line)
 		}
 
 		for _, name := range field.Names {
@@ -605,6 +621,17 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 		}
 	}
 	return nil
+}
+
+// hasParamAnnotation reports whether annotations holds one of the parameter
+// annotations parameters@AnnotationCatalog lists.
+func hasParamAnnotation(annotations map[string]string) bool {
+	for _, tag := range []string{"short", "default", "desc", "required", "secret", "arg"} {
+		if _, ok := annotations[tag]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // liveParamType implements parameters@LiveParameterType: it reports whether
