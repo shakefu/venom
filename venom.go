@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/charmbracelet/fang"
 	"github.com/spf13/cobra"
@@ -229,6 +230,16 @@ func resolveMetas(fns []interface{}) ([]*FuncMeta, error) {
 			return nil, err
 		}
 		metas = append(metas, m)
+	}
+	// Two functions at one command path would leave the second unreachable;
+	// see the duplicate_command_path error in runtime@AppPreparation.
+	seen := make(map[string]*FuncMeta, len(metas))
+	for _, m := range metas {
+		path := strings.Join(m.CommandPath, " ")
+		if prev, ok := seen[path]; ok {
+			return nil, fmt.Errorf("venom: functions %s and %s both map to command %q", prev.FullName, m.FullName, path)
+		}
+		seen[path] = m
 	}
 	return metas, nil
 }
