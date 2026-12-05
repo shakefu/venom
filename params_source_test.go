@@ -3,6 +3,7 @@ package venom
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -709,7 +710,7 @@ func TestParamSourceClashOrder(t *testing.T) {
 }
 
 // psDup* share the command path ps-dup with a same-named flag of different
-// types, which venom keeps as two commands.
+// types, which preparation rejects.
 var psDupGot any
 
 func psDupA(ctx context.Context, port int) error   { psDupGot = port; return nil }
@@ -728,40 +729,26 @@ func init() {
 	})
 }
 
-// TestParamSourceSharedCommandPath: when two functions share a command path
-// and cobra runs the second (here by an alias), its own parameter types
-// resolve the Source value, so the call does not panic and gets an int64.
+// TestDuplicateCommandPathIsRejected: two functions that map to the same
+// command path, or one function supplied twice, abort preparation with the
+// duplicate_command_path error and no artifacts.
 //
-// yass: parameters@ParameterSource::RETURN[6]#4a1213c7
-func TestParamSourceSharedCommandPath(t *testing.T) {
-	src := newRecSource(map[string]any{"myapp.port": 9090})
-	root, _, err := psApp(t, WithSource(src)).Build(psDupA, psDupB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var second *cobra.Command
-	for _, c := range root.Commands() {
-		if c.Annotations[funcAnnotation] == funcName(psDupB) {
-			second = c
-		}
-	}
-	if second == nil {
-		t.Fatal("second ps-dup command not found")
-	}
-	second.Aliases = []string{"ps-dup64"}
-	for _, tc := range []struct {
-		arg  string
-		want any
-	}{{"ps-dup64", int64(9090)}, {"ps-dup", 9090}} {
-		psDupGot = nil
-		root.SetOut(io.Discard)
-		root.SetErr(io.Discard)
-		root.SetArgs([]string{tc.arg})
-		if err := root.Execute(); err != nil {
-			t.Fatalf("%s: %v", tc.arg, err)
-		}
-		if psDupGot != tc.want {
-			t.Errorf("%s: got %#v, want %#v", tc.arg, psDupGot, tc.want)
-		}
+// yass: runtime@App.Build::ERROR[5]#39c856dd
+func TestDuplicateCommandPathIsRejected(t *testing.T) {
+	for name, fns := range map[string][]any{
+		"two functions": {psDupA, psDupB},
+		"same function": {psDupA, psDupA},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, v, err := psApp(t).Build(fns...)
+			if root != nil || v != nil {
+				t.Errorf("artifacts = %v, %v, want nil", root, v)
+			}
+			want := fmt.Sprintf("venom: functions %s and %s both map to command %q",
+				funcName(fns[0]), funcName(fns[1]), "ps-dup")
+			if err == nil || err.Error() != want {
+				t.Errorf("err = %v, want %s", err, want)
+			}
+		})
 	}
 }
