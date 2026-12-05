@@ -1,8 +1,8 @@
 # yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
 ---
 description: >
-  Parameter extraction and execution behavior: arbitrary metadata types are
-  extracted, supported flag types register with type-specific defaults, positional
+  Parameter extraction and execution behavior: extraction accepts only the supported
+  parameter types, supported flag types register with type-specific defaults, positional
   slices become variadic, viper resolves flag values, and required inputs use the
   runtime's zero-value and argument-count rules.
 version: v1
