@@ -12,6 +12,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"maps"
 	"os"
 	"path/filepath"
@@ -485,15 +486,38 @@ func (d *discovery) extractFuncMeta(fset *token.FileSet, files []*ast.File, func
 	return nil, fmt.Errorf("gen: function %q not found in source files", funcName)
 }
 
+// supportedTypes holds the type names of the parameters@ParameterTypes
+// catalogue, which settings@BuiltinConversions lists too. They are the types
+// parameters@SupportedParameterTypes allows: any of them for a flag, a live
+// type argument or a positional argument, "[]string" making a positional
+// argument the variadic one.
+var supportedTypes = map[string]bool{
+	"string":        true,
+	"int":           true,
+	"int64":         true,
+	"float64":       true,
+	"bool":          true,
+	"[]string":      true,
+	"time.Duration": true,
+}
+
+// Hints closing the unsupported-type errors of parameters@ExtractionErrors.
+const (
+	flagTypesHint       = "use string, int, int64, float64, bool, []string or time.Duration"
+	liveTypesHint       = "use *venom.Setting[T] with T one of string, int, int64, float64, bool, []string or time.Duration"
+	positionalTypesHint = "use string, int, int64, float64, bool or time.Duration, or []string for the variadic argument"
+)
+
 // extractFuncParams extracts parameter and positional arg info from a function
 // declaration, populating info.Params and info.Args. context.Context parameters
 // are skipped. A *venom.Setting[T] parameter is a live flag parameter of
-// type T (parameters@LiveParameterType) and cannot carry @arg.
+// type T (parameters@LiveParameterType) and cannot carry @arg. The checks run
+// in parameters@ExtractionChecks order and the first failure is returned.
 func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, info *funcInfo) error {
 	argPos := 0
 
 	for _, field := range fn.Type.Params.List {
-		typeName := typeToString(field.Type)
+		typeName := renderType(field.Type)
 		liveType, live := d.liveParamType(file, field.Type)
 
 		// Skip context.Context.
@@ -513,6 +537,16 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 			if live && isArg {
 				return fmt.Errorf("gen: %s: parameter %q: a live parameter cannot be a positional argument", info.FullName, name.Name)
 			}
+			switch {
+			case live:
+				if !supportedTypes[liveType] {
+					return fmt.Errorf("gen: %s: parameter %q: unsupported type %q for a live parameter; %s", info.FullName, name.Name, typeName, liveTypesHint)
+				}
+			case !supportedTypes[typeName] && isArg:
+				return fmt.Errorf("gen: %s: parameter %q: unsupported type %q for a positional argument; %s", info.FullName, name.Name, typeName, positionalTypesHint)
+			case !supportedTypes[typeName]:
+				return fmt.Errorf("gen: %s: parameter %q: unsupported type %q for a flag; %s", info.FullName, name.Name, typeName, flagTypesHint)
+			}
 			if isArg {
 				// Route to positional arg.
 				a := argInfo{
@@ -522,8 +556,8 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 				}
 				argPos++
 
-				// Determine cardinality.
-				if strings.HasPrefix(typeName, "[]") {
+				// Determine cardinality (parameters@PositionalCardinality).
+				if typeName == "[]string" {
 					a.Cardinality = "variadic"
 				} else if _, req := annotations["required"]; req {
 					a.Cardinality = "required"
@@ -589,7 +623,7 @@ func (d *discovery) liveParamType(file *ast.File, expr ast.Expr) (string, bool) 
 	if !ok || sel.Sel.Name != "Setting" || !d.isVenomPkg(file, sel.X) {
 		return "", false
 	}
-	return typeToString(idx.Index), true
+	return renderType(idx.Index), true
 }
 
 // findParamComment returns the inline comment text for a field, if any.
@@ -615,26 +649,15 @@ func findParamComment(fset *token.FileSet, file *ast.File, field *ast.Field) str
 	return ""
 }
 
-// typeToString renders an ast type expression as a Go type string.
-func typeToString(expr ast.Expr) string {
-	switch t := expr.(type) {
-	case *ast.Ident:
-		return t.Name
-	case *ast.SelectorExpr:
-		if x, ok := t.X.(*ast.Ident); ok {
-			return x.Name + "." + t.Sel.Name
-		}
-		return t.Sel.Name
-	case *ast.ArrayType:
-		if t.Len == nil {
-			return "[]" + typeToString(t.Elt)
-		}
-		return "[?]" + typeToString(t.Elt)
-	case *ast.StarExpr:
-		return "*" + typeToString(t.X)
-	default:
-		return fmt.Sprintf("%T", expr)
+// renderType renders a parameter's type expression as Go source text,
+// implementing parameters@TypeRendering: enclosing parentheses are dropped and
+// a variadic "...T" renders as the slice "[]T" the function body sees.
+func renderType(expr ast.Expr) string {
+	expr = ast.Unparen(expr)
+	if variadic, ok := expr.(*ast.Ellipsis); ok {
+		return "[]" + renderType(variadic.Elt)
 	}
+	return types.ExprString(expr)
 }
 
 // funcNameToCommandPath derives a command path from a Go function name.

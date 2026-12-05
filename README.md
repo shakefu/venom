@@ -107,8 +107,8 @@ Functions become commands. Parameters become flags. Parameters annotated with `@
 | `[]string` | `--tags a,b,c` | Comma-separated |
 | `time.Duration` | `--timeout 30s` | `time.ParseDuration` |
 
-Unsupported types do not register a flag. If command execution reaches such a parameter, Venom returns an unsupported parameter type error.
-Positional arguments (`@arg`) support the same types, with variadic args restricted to `[]string`.
+`venom generate` rejects any other parameter type with an error naming the function, the parameter and the type. A named type is compared as written, so `type Level int` is not `int`.
+Positional arguments (`@arg`) support the same types, with variadic args restricted to `[]string`. A Go variadic parameter `...string` is the same thing as `[]string`, as a flag or as the variadic `@arg`.
 <!-- /AI-GENERATED -->
 
 ## Naming conventions
@@ -826,8 +826,11 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
 **`venom: <func>: variadic positional arg "<name>" must have type []string, got "<type>"`**
 — Variadic positional arguments must be typed `[]string`. Other slice types are not supported.
 
+**`gen: <func>: parameter "<name>": unsupported type "<type>" for a flag; use ...`**
+— `venom generate` stops because the parameter's Go type is not in the supported set (`string`, `int`, `int64`, `float64`, `bool`, `[]string`, `time.Duration`). The same error names `a live parameter` for a `*venom.Setting[T]` whose `T` is outside the set, and `a positional argument` for an `@arg`. Use a supported type and parse inside the function body.
+
 **A parameter does not appear as a flag**
-— The parameter's Go type is not in the supported set (`string`, `int`, `int64`, `float64`, `bool`, `[]string`, `time.Duration`). Unsupported types do not register a flag and return an error if command execution reaches them. Use a supported type and parse inside the function body.
+— Metadata registered by hand, without `venom generate`, carries a type outside the supported set. Such a parameter registers no flag and returns an unsupported parameter type error if command execution reaches it.
 
 **Duplicate short flag panic at startup**
 — Two parameters on the same command share the same `@short` letter. Cobra panics when duplicate shorthand flags are registered. Use unique `@short` values or remove the duplicate.

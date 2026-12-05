@@ -128,6 +128,28 @@ func lookupMeta(fn interface{}) (*FuncMeta, error) {
 	if !ok {
 		return nil, fmt.Errorf("venom: no metadata registered for %s; did you run go generate?", name)
 	}
-	meta.Func = fn
+	meta.Func = sliceCallable(fn)
 	return meta, nil
+}
+
+// sliceCallable returns fn in the form dispatch calls it, with one value per
+// parameter (registry@MetadataLookup). A variadic function is wrapped so its
+// final parameter takes the slice the generator declares for it: a
+// "...string" parameter has metadata type "[]string" (parameters@TypeRendering)
+// and reflect's Call would otherwise take that slice for a single element.
+func sliceCallable(fn interface{}) interface{} {
+	v := reflect.ValueOf(fn)
+	t := v.Type()
+	if !t.IsVariadic() {
+		return fn
+	}
+	in := make([]reflect.Type, t.NumIn())
+	for i := range in {
+		in[i] = t.In(i)
+	}
+	out := make([]reflect.Type, t.NumOut())
+	for i := range out {
+		out[i] = t.Out(i)
+	}
+	return reflect.MakeFunc(reflect.FuncOf(in, out, false), v.CallSlice).Interface()
 }

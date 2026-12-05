@@ -301,8 +301,7 @@ func TestGenerateQuotedModuleDirective(t *testing.T) {
 }
 
 // TestGenerateLiveParams: a *venom.Setting[T] parameter, under the plain or
-// an aliased venom import, becomes flag metadata with Type T and Live true;
-// Setting from another package or a local type is not live.
+// an aliased venom import, becomes flag metadata with Type T and Live true.
 //
 // yass: parameters@ParameterExtraction::RETURN[7]#c794ba93
 // yass: parameters@ParameterExtraction::RETURN[8]#4357bcb0
@@ -318,13 +317,10 @@ import (
 	"github.com/shakefu/venom"
 )
 
-type Setting[T any] struct{ v T }
-
 // @cmd serve
 func serve(
 	ctx context.Context,
 	workers *venom.Setting[int], // @default 16 @desc "workers"
-	local *Setting[int], // @desc "not venom's"
 	tags *(venom.Setting[[]string]), // @secret
 ) error {
 	return nil
@@ -350,13 +346,38 @@ func watch(ctx context.Context, ttl *v.Setting[time.Duration]) error { return ni
 	}
 	for _, want := range []string{
 		`{Name: "workers", Type: "int", FlagName: "workers", Default: "16", Desc: "workers", Live: true}`,
-		`{Name: "local", Type: "**ast.IndexExpr", FlagName: "local", Desc: "not venom's"}`,
 		`{Name: "tags", Type: "[]string", FlagName: "tags", Live: true, Secret: true}`,
 		`{Name: "ttl", Type: "time.Duration", FlagName: "ttl", Default: "1m", Live: true}`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("generated file lacks %s:\n%s", want, out)
 		}
+	}
+}
+
+// TestGenerateLocalSettingIsNotLive: a Setting type declared in the package is
+// not venom's, so the parameter is an ordinary one of an unsupported type.
+//
+// yass: parameters@ParameterExtraction::RETURN[8]#4357bcb0
+// yass: parameters@ParameterExtraction::ERROR[3]#0b91c9b4
+func TestGenerateLocalSettingIsNotLive(t *testing.T) {
+	_, err := generateSources(t, map[string]string{"main.go": `package main
+
+import "github.com/shakefu/venom"
+
+type Setting[T any] struct{ v T }
+
+func serve(
+	local *Setting[int], // @desc "not venom's"
+) error {
+	return nil
+}
+
+func main() { venom.Execute(serve) }
+`})
+	want := `gen: main.serve: parameter "local": unsupported type "*Setting[int]" for a flag; use string, int, int64, float64, bool, []string or time.Duration`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %s", err, want)
 	}
 }
 
