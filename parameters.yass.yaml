@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
 ---
 description: >
-  Observed parameter extraction and execution behavior: arbitrary metadata types are
+  Parameter extraction and execution behavior: arbitrary metadata types are
   extracted, supported flag types register with type-specific defaults, positional
   slices become variadic, viper resolves flag values, and required inputs use the
   runtime's zero-value and argument-count rules.
@@ -120,8 +120,6 @@ RETURN:
 - WHEN: viper reports a flag parameter's config key set when the command function is invoked, including by a Set or SetDefault on the viper instance Build returned
   MUST: hand the command function viper's value instead of the Source value
 - MUST-NOT: hand the command function a Source value kept by an earlier dispatch
-- WHEN: two registered functions share a command path and cobra runs one of them
-  MUST: resolve the flag parameters of the function that executing command runs, never those of the other function at the same path
 ERROR:
 - WHEN: a Source value does not convert to the parameter's type by the BuiltinConversions entry for that type
   USES: settings@BuiltinConversions

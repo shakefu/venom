@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
 ---
 description: >
-  Observed source discovery, annotation parsing, metadata extraction, and generated-file
+  Source discovery, annotation parsing, metadata extraction, and generated-file
   behavior. Generation accepts arbitrary function signatures and defers positional
   validation to generated registration rather than rejecting source during generation.
 version: v1
