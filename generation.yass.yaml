@@ -2,8 +2,9 @@
 ---
 description: >
   Source discovery, annotation parsing, metadata extraction, and generated-file
-  behavior. Generation accepts arbitrary function signatures and defers positional
-  validation to generated registration rather than rejecting source during generation.
+  behavior. Generation rejects unsupported parameter types and invalid flag metadata,
+  warns about calls it did not recognise, and defers positional structural validation
+  to generated registration.
 version: v1
 ---
 spec: Generate
