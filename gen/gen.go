@@ -12,6 +12,8 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"go/types"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -57,7 +59,21 @@ type argInfo struct {
 // Generate is the main entry point. It parses all .go files in dir (excluding
 // *_test.go and venom_gen.go), finds venom.Execute() and App.Build() calls,
 // extracts function metadata, and writes venom_gen.go.
+//
+// An Execute or Build call that passes the package's functions but is not
+// recognised as a venom app registers nothing; Generate reports each one as a
+// warning line on os.Stderr. Use GenerateWithWarnings to send them elsewhere.
 func Generate(dir string) error {
+	return GenerateWithWarnings(dir, os.Stderr)
+}
+
+// GenerateWithWarnings is Generate with the skipped-call warnings written to
+// warnings instead of os.Stderr (generation@SkippedCallWarning). A nil writer
+// discards them. Warnings never change the result.
+func GenerateWithWarnings(dir string, warnings io.Writer) error {
+	if warnings == nil {
+		warnings = io.Discard
+	}
 	fset := token.NewFileSet()
 
 	// Parse all Go files in the directory.
@@ -87,7 +103,12 @@ func Generate(dir string) error {
 		}
 
 		disc := newDiscovery(files)
-		funcNames := disc.findExecuteCalls(files)
+		funcNames, skipped := disc.findExecuteCalls(files)
+		for _, call := range skipped {
+			// A failed write is ignored: warnings are advisory.
+			_, _ = fmt.Fprintf(warnings, "%s:%d: warning: %s was not recognised as a venom app call, so its functions were not registered\n",
+				fset.Position(call.Pos()).Filename, fset.Position(call.Pos()).Line, types.ExprString(call))
+		}
 		if len(funcNames) == 0 {
 			continue
 		}
@@ -111,6 +132,7 @@ func Generate(dir string) error {
 					pkgPath = modPath
 				}
 			}
+			pkgPath = escapeImportPath(pkgPath)
 		}
 
 		var infos []*funcInfo
@@ -233,6 +255,9 @@ type pkgDecl[T ast.Node] struct {
 type discovery struct {
 	// venomName is the identifier each file binds to the venom package.
 	venomName map[*ast.File]string
+	// importsVenom holds the files that import venom in any form, including
+	// the dot and blank imports that bind no package identifier.
+	importsVenom map[*ast.File]bool
 	// vars and funcs index package-level variable and function declarations.
 	vars  map[string]pkgDecl[*ast.ValueSpec]
 	funcs map[string]pkgDecl[*ast.FuncDecl]
@@ -241,9 +266,10 @@ type discovery struct {
 // newDiscovery indexes the package's files.
 func newDiscovery(files []*ast.File) *discovery {
 	d := &discovery{
-		venomName: make(map[*ast.File]string),
-		vars:      make(map[string]pkgDecl[*ast.ValueSpec]),
-		funcs:     make(map[string]pkgDecl[*ast.FuncDecl]),
+		venomName:    make(map[*ast.File]string),
+		importsVenom: make(map[*ast.File]bool),
+		vars:         make(map[string]pkgDecl[*ast.ValueSpec]),
+		funcs:        make(map[string]pkgDecl[*ast.FuncDecl]),
 	}
 
 	for _, file := range files {
@@ -252,6 +278,7 @@ func newDiscovery(files []*ast.File) *discovery {
 			if err != nil || path != venomImportPath {
 				continue
 			}
+			d.importsVenom[file] = true
 			name := "venom"
 			if imp.Name != nil {
 				name = imp.Name.Name
@@ -294,10 +321,9 @@ func newDiscovery(files []*ast.File) *discovery {
 
 // findExecuteCalls walks the files in order and returns the identifier
 // arguments of every venom Execute or Build call. Both register the same set
-// of command functions; the gen tool treats them identically.
-func (d *discovery) findExecuteCalls(files []*ast.File) []string {
-	var funcNames []string
-
+// of command functions; the gen tool treats them identically. It also returns
+// the skipped calls generation@SkippedCallWarning defines, in the same order.
+func (d *discovery) findExecuteCalls(files []*ast.File) (funcNames []string, skipped []*ast.CallExpr) {
 	for _, file := range files {
 		ast.Inspect(file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
@@ -306,6 +332,9 @@ func (d *discovery) findExecuteCalls(files []*ast.File) []string {
 			}
 
 			if !d.isExecuteCall(file, call) {
+				if d.isSkippedCall(file, call) {
+					skipped = append(skipped, call)
+				}
 				return true
 			}
 
@@ -320,7 +349,33 @@ func (d *discovery) findExecuteCalls(files []*ast.File) []string {
 		})
 	}
 
-	return funcNames
+	return funcNames, skipped
+}
+
+// isSkippedCall reports whether call, which appears in file and is not an
+// accepted venom call, looks like one that was meant to register functions:
+// an Execute or Build selector call, in a file that imports venom, passing a
+// package-level function by name (generation@SkippedCallWarning).
+func (d *discovery) isSkippedCall(file *ast.File, call *ast.CallExpr) bool {
+	fn, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || (fn.Sel.Name != "Execute" && fn.Sel.Name != "Build") || !d.importsVenom[file] {
+		return false
+	}
+	for _, arg := range call.Args {
+		ident, ok := arg.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if ident.Obj == nil {
+			// Not declared in this file: a function of another file.
+			if _, ok := d.funcs[ident.Name]; ok {
+				return true
+			}
+		} else if decl, ok := ident.Obj.Decl.(*ast.FuncDecl); ok && decl.Recv == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // isExecuteCall reports whether call, which appears in file, is an Execute or
@@ -485,15 +540,48 @@ func (d *discovery) extractFuncMeta(fset *token.FileSet, files []*ast.File, func
 	return nil, fmt.Errorf("gen: function %q not found in source files", funcName)
 }
 
+// supportedTypes holds the type names of the parameters@ParameterTypes
+// catalogue, which settings@BuiltinConversions lists too. They are the types
+// parameters@SupportedParameterTypes allows: any of them for a flag, a live
+// type argument or a positional argument, "[]string" making a positional
+// argument the variadic one.
+var supportedTypes = map[string]bool{
+	"string":        true,
+	"int":           true,
+	"int64":         true,
+	"float64":       true,
+	"bool":          true,
+	"[]string":      true,
+	"time.Duration": true,
+}
+
+// Hints closing the unsupported-type errors of parameters@ExtractionErrors.
+const (
+	flagTypesHint       = "use string, int, int64, float64, bool, []string or time.Duration"
+	liveTypesHint       = "use *venom.Setting[T] with T one of string, int, int64, float64, bool, []string or time.Duration"
+	positionalTypesHint = "use string, int, int64, float64, bool or time.Duration, or []string for the variadic argument"
+)
+
 // extractFuncParams extracts parameter and positional arg info from a function
 // declaration, populating info.Params and info.Args. context.Context parameters
 // are skipped. A *venom.Setting[T] parameter is a live flag parameter of
-// type T (parameters@LiveParameterType) and cannot carry @arg.
+// type T (parameters@LiveParameterType) and cannot carry @arg. The checks run
+// in parameters@ExtractionChecks order and the first failure is returned.
 func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, info *funcInfo) error {
 	argPos := 0
 
+	// Fields that take annotations, grouped by the source line they begin on
+	// (parameters@SharedCommentLine).
+	sameLine := make(map[int][]*ast.Field)
 	for _, field := range fn.Type.Params.List {
-		typeName := typeToString(field.Type)
+		if len(field.Names) > 0 && renderType(field.Type) != "context.Context" {
+			line := fset.Position(field.Pos()).Line
+			sameLine[line] = append(sameLine[line], field)
+		}
+	}
+
+	for _, field := range fn.Type.Params.List {
+		typeName := renderType(field.Type)
 		liveType, live := d.liveParamType(file, field.Type)
 
 		// Skip context.Context.
@@ -508,10 +596,26 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 			annotations = parseAnnotations(comment)
 		}
 
+		line := fset.Position(field.Pos()).Line
+		if shared := sameLine[line]; len(shared) > 1 && hasParamAnnotation(annotations) {
+			return fmt.Errorf("gen: %s: parameters %q and %q both begin on line %d and would share the annotations of one comment; declare each annotated parameter on its own line",
+				info.FullName, shared[0].Names[0].Name, shared[1].Names[0].Name, line)
+		}
+
 		for _, name := range field.Names {
 			_, isArg := annotations["arg"]
 			if live && isArg {
 				return fmt.Errorf("gen: %s: parameter %q: a live parameter cannot be a positional argument", info.FullName, name.Name)
+			}
+			switch {
+			case live:
+				if !supportedTypes[liveType] {
+					return fmt.Errorf("gen: %s: parameter %q: unsupported type %q for a live parameter; %s", info.FullName, name.Name, typeName, liveTypesHint)
+				}
+			case !supportedTypes[typeName] && isArg:
+				return fmt.Errorf("gen: %s: parameter %q: unsupported type %q for a positional argument; %s", info.FullName, name.Name, typeName, positionalTypesHint)
+			case !supportedTypes[typeName]:
+				return fmt.Errorf("gen: %s: parameter %q: unsupported type %q for a flag; %s", info.FullName, name.Name, typeName, flagTypesHint)
 			}
 			if isArg {
 				// Route to positional arg.
@@ -522,8 +626,8 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 				}
 				argPos++
 
-				// Determine cardinality.
-				if strings.HasPrefix(typeName, "[]") {
+				// Determine cardinality (parameters@PositionalCardinality).
+				if typeName == "[]string" {
 					a.Cardinality = "variadic"
 				} else if _, req := annotations["required"]; req {
 					a.Cardinality = "required"
@@ -566,11 +670,48 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 					p.Type, p.Live = liveType, true
 				}
 
+				if err := checkFlagParam(info, p); err != nil {
+					return err
+				}
 				info.Params = append(info.Params, p)
 			}
 		}
 	}
 	return nil
+}
+
+// checkFlagParam applies the flag checks of parameters@ExtractionChecks to p
+// against the flag parameters info already holds: metadata pflag or cobra
+// would only reject once the program runs is a generator error instead.
+func checkFlagParam(info *funcInfo, p paramInfo) error {
+	if len(p.Short) > 1 || (len(p.Short) == 1 && p.Short[0] >= 0x80) {
+		return fmt.Errorf("gen: %s: parameter %q: @short %q must be exactly one ASCII character", info.FullName, p.Name, p.Short)
+	}
+	if p.FlagName == "help" && p.Type != "bool" {
+		return fmt.Errorf("gen: %s: parameter %q: flag name \"help\" needs type bool, got %q; rename the parameter", info.FullName, p.Name, p.Type)
+	}
+	for _, earlier := range info.Params {
+		if earlier.FlagName == p.FlagName {
+			return fmt.Errorf("gen: %s: parameters %q and %q both derive the flag name %q; rename one", info.FullName, earlier.Name, p.Name, p.FlagName)
+		}
+	}
+	for _, earlier := range info.Params {
+		if p.Short != "" && earlier.Short == p.Short {
+			return fmt.Errorf("gen: %s: parameters %q and %q both use @short %q", info.FullName, earlier.Name, p.Name, p.Short)
+		}
+	}
+	return nil
+}
+
+// hasParamAnnotation reports whether annotations holds one of the parameter
+// annotations parameters@AnnotationCatalog lists.
+func hasParamAnnotation(annotations map[string]string) bool {
+	for _, tag := range []string{"short", "default", "desc", "required", "secret", "arg"} {
+		if _, ok := annotations[tag]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // liveParamType implements parameters@LiveParameterType: it reports whether
@@ -589,7 +730,7 @@ func (d *discovery) liveParamType(file *ast.File, expr ast.Expr) (string, bool) 
 	if !ok || sel.Sel.Name != "Setting" || !d.isVenomPkg(file, sel.X) {
 		return "", false
 	}
-	return typeToString(idx.Index), true
+	return renderType(idx.Index), true
 }
 
 // findParamComment returns the inline comment text for a field, if any.
@@ -615,26 +756,15 @@ func findParamComment(fset *token.FileSet, file *ast.File, field *ast.Field) str
 	return ""
 }
 
-// typeToString renders an ast type expression as a Go type string.
-func typeToString(expr ast.Expr) string {
-	switch t := expr.(type) {
-	case *ast.Ident:
-		return t.Name
-	case *ast.SelectorExpr:
-		if x, ok := t.X.(*ast.Ident); ok {
-			return x.Name + "." + t.Sel.Name
-		}
-		return t.Sel.Name
-	case *ast.ArrayType:
-		if t.Len == nil {
-			return "[]" + typeToString(t.Elt)
-		}
-		return "[?]" + typeToString(t.Elt)
-	case *ast.StarExpr:
-		return "*" + typeToString(t.X)
-	default:
-		return fmt.Sprintf("%T", expr)
+// renderType renders a parameter's type expression as Go source text,
+// implementing parameters@TypeRendering: enclosing parentheses are dropped and
+// a variadic "...T" renders as the slice "[]T" the function body sees.
+func renderType(expr ast.Expr) string {
+	expr = ast.Unparen(expr)
+	if variadic, ok := expr.(*ast.Ellipsis); ok {
+		return "[]" + renderType(variadic.Elt)
 	}
+	return types.ExprString(expr)
 }
 
 // funcNameToCommandPath derives a command path from a Go function name.
@@ -692,6 +822,28 @@ func paramToFlagName(param string) string {
 			b.WriteRune(unicode.ToLower(r))
 		} else {
 			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// escapeImportPath returns the symbol prefix the Go linker gives a package
+// with import path path, as registry@RuntimeFunctionName states it: control
+// characters, spaces, non-ASCII bytes, '%', '"' and every dot after the last
+// slash become %xx. runtime.FuncForPC reports names with this prefix, so a
+// FullName written without it never matches (pk.g is pk%2eg at run time).
+func escapeImportPath(path string) string {
+	const hex = "0123456789abcdef"
+	slash := strings.LastIndex(path, "/")
+	var b strings.Builder
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c <= ' ' || (c == '.' && i > slash) || c == '%' || c == '"' || c >= 0x7F {
+			b.WriteByte('%')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&0xF])
+		} else {
+			b.WriteByte(c)
 		}
 	}
 	return b.String()

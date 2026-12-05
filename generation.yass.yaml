@@ -1,9 +1,10 @@
 # yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
 ---
 description: >
-  Observed source discovery, annotation parsing, metadata extraction, and generated-file
-  behavior. Generation accepts arbitrary function signatures and defers positional
-  validation to generated registration rather than rejecting source during generation.
+  Source discovery, annotation parsing, metadata extraction, and generated-file
+  behavior. Generation rejects unsupported parameter types and invalid flag metadata,
+  warns about calls it did not recognise, and defers positional structural validation
+  to generated registration.
 version: v1
 ---
 spec: Generate
@@ -32,10 +33,31 @@ SIDE-EFFECT:
 - MUST: write formatted Go source when go/format succeeds
 - WHEN: go/format rejects the generated source
   MUST: write the unformatted source instead and return only any file-write error
+- MUST: write one warning line to the process's standard error for each skipped call SkippedCallWarning identifies
+  USES: SkippedCallWarning
+- WHEN: a package has skipped calls
+  MUST: write that package's warnings before extracting its function metadata, so they appear even when extraction then returns an error or the package yields no collected identifier
 INVARIANT:
+- MUST-NOT: let a skipped call or its warning change the returned error, the collected identifiers or the generated file
 - MUST: treat Execute and Build calls identically for registration discovery
 - MUST-NOT: collect arguments of an Execute or Build call that SourceDiscovery does not attribute to venom
 - MUST-NOT: validate context-first placement, function results, or positional structural invariants before writing registrations
+---
+spec: GenerateWithWarnings
+INPUT:
+- MUST: accept one directory path and one io.Writer that receives the warnings
+- WHEN: the writer is nil
+  MUST: discard the warnings
+RETURN:
+- MUST: discover, extract, write the generated file and return exactly as Generate does for the same directory
+  CONFORMS: Generate
+SIDE-EFFECT:
+- MUST: write the warning lines SkippedCallWarning defines to the supplied writer
+  USES: SkippedCallWarning
+- MUST-NOT: write a warning to the process's standard error
+ERROR:
+- WHEN: the writer returns an error
+  MUST: ignore it and continue, returning what Generate would return
 ---
 spec: FunctionRegistration
 INPUT:
@@ -51,10 +73,12 @@ RETURN:
   MUST: use the last cmd value as Description
 - WHEN: no cmd value is available
   MUST: leave Description empty
-- MUST: extract flag and positional metadata without validating the function signature
+- MUST: extract flag and positional metadata from the function's parameter list
   CONFORMS: parameters@ParameterExtraction
 - MUST: represent the generated source with the shape GeneratedFileShape defines
   USES: GeneratedFileShape
+- MUST: write as FullName the name RuntimeFunctionName gives the function in the program or library the package builds, with the import path escaped
+  USES: registry@RuntimeFunctionName
 ERROR:
 - WHEN: no function declaration without a receiver has the discovered identifier as its name in the package's parsed files
   MUST: 'return an error formatted as "gen: function %q not found in source files" with that identifier'
@@ -114,6 +138,35 @@ content: |
   order of the AST traversal within each file.
   Skip a package with no collected identifiers.
 ---
+design: SkippedCallWarning
+type: algorithm
+content: |
+  SourceDiscovery is syntactic, so it cannot follow every way a program reaches a venom
+  App. A call it does not accept registers nothing, and the program then fails at run
+  time with the registry's unregistered-metadata error. The warning makes that miss
+  visible when the generator runs.
+  A skipped call is a call expression, in any parsed file, for which all of these hold:
+  - its function, ignoring parentheses, is a selector whose selected name is Execute or
+    Build;
+  - SourceDiscovery does not accept it;
+  - the file containing it has an import declaration for "github.com/shakefu/venom" in
+    any form: plain, renamed, dot or blank;
+  - one or more of its arguments is a bare identifier that names a package-level
+    function without a receiver declared in any parsed file of the package, and that
+    the file does not resolve to a local declaration such as a parameter or variable.
+  The last condition keeps calls that only share the name quiet: tmpl.Execute(w, data)
+  and fang.Execute(ctx, root) pass values, not the package's functions, and are never
+  reported. A file that does not import venom is never reported either.
+  Report skipped calls in the order SourceDiscovery visits them: packages in ascending
+  package-name order, files in ascending filename order, then source order.
+  Each skipped call is one line, ending in a newline, formatted as
+    "%s:%d: warning: %s was not recognised as a venom app call, so its functions were not registered\n"
+  with the file path as the parser reports it (the input directory joined with the
+  file name), the line of the call's first token, and the call expression rendered on
+  one line as go/types.ExprString renders it.
+  Warnings are advisory. They do not change what is collected, what is written or
+  what is returned, and the generator exits successfully when they are the only output.
+---
 design: QualifiedNameDerivation
 type: algorithm
 content: |
@@ -134,12 +187,17 @@ content: |
   A go.mod with no module directive, or whose directive yields no path (empty, an
   empty block, or a malformed quoted string), is skipped and the search continues
   upward.
-  FullName is not guaranteed to equal the runtime function name registry lookup uses:
-  it differs when the last import-path element contains a dot (the runtime writes
-  %2e) and for a main package compiled as a test binary (the runtime uses the import
-  path rather than "main").
   When no module directive is found, retain the parsed package name.
+  For a non-main package, escape the resulting import path as the registry's
+  RuntimeFunctionName design states, so a directory named pk.g in module
+  example.com/mod yields example.com/mod/pk%2eg. "main" is never escaped.
   Append a dot and the unqualified function name to form FullName.
+  FullName then equals the runtime function name registry lookup uses, with one
+  exception the generator leaves to the runtime: a main package compiled as the test
+  binary of that package is named by its import path, and the registry's
+  MainPackageFallback resolves it to the "main." registration. The generator writes
+  one registration per function and never a second one under the import path, so the
+  generated source of a main package does not depend on where the package lives.
 ---
 design: GeneratedFileShape
 type: schema

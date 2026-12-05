@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -75,5 +76,44 @@ func TestRunSucceeds(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "Venom CLI code generator") {
 		t.Errorf("stdout = %q, want the root help", stdout.String())
+	}
+}
+
+// TestGenerateWarnsOnStderr: a skipped call is reported on standard error,
+// never on standard output, and the command still succeeds.
+//
+// yass: cli@GenerateCommand::RETURN[1]#f767351f
+// yass: cli@GenerateCommand::SIDE-EFFECT[1]#a43e7c0a
+// yass: cli@GenerateCommand::SIDE-EFFECT[2]#8fa23c77
+// yass: cli@GenerateCommand::SIDE-EFFECT[3]#7c347c51
+func TestGenerateWarnsOnStderr(t *testing.T) {
+	dir := t.TempDir()
+	src := `package main
+
+import "github.com/shakefu/venom"
+
+type server struct{ app *venom.App }
+
+func serve() {}
+
+func main() {
+	s := server{app: venom.New()}
+	s.app.Execute(serve)
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"generate", dir}, &stdout, &stderr); code != 0 {
+		t.Errorf("exit code = %d, want 0; stderr: %s", code, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	want := filepath.Join(dir, "main.go") + ":11: warning: s.app.Execute(serve) was not recognised as a venom app call, so its functions were not registered\n"
+	if got := stderr.String(); got != want {
+		t.Errorf("stderr\n  got  %q\n  want %q", got, want)
 	}
 }

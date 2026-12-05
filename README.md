@@ -107,8 +107,8 @@ Functions become commands. Parameters become flags. Parameters annotated with `@
 | `[]string` | `--tags a,b,c` | Comma-separated |
 | `time.Duration` | `--timeout 30s` | `time.ParseDuration` |
 
-Unsupported types do not register a flag. If command execution reaches such a parameter, Venom returns an unsupported parameter type error.
-Positional arguments (`@arg`) support the same types, with variadic args restricted to `[]string`.
+`venom generate` rejects any other parameter type with an error naming the function, the parameter and the type. A named type is compared as written, so `type Level int` is not `int`.
+Positional arguments (`@arg`) support the same types, with variadic args restricted to `[]string`. A Go variadic parameter `...string` is the same thing as `[]string`, as a flag or as the variadic `@arg`.
 <!-- /AI-GENERATED -->
 
 ## Naming conventions
@@ -808,6 +808,28 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
 **`venom: no metadata registered for main.serve; did you run go generate?`**
 — The function was passed to `venom.Execute()` but has no entry in `venom_gen.go`. Run `go generate ./...` to regenerate registration code.
 
+If the error survives regenerating, `venom generate` did not recognise the call. It reads the source without type-checking it, and finds an `Execute` or `Build` call only when the receiver is visibly venom:
+
+- the package itself: `venom.Execute(serve)`, also under a renamed import (`v.Execute(serve)`);
+- `venom.New(...)` directly: `venom.New(opts...).Execute(serve)`;
+- a variable, parameter, receiver or named result that is declared as `venom.App` or `*venom.App`, or initialised from `venom.New(...)`: `app := venom.New(); app.Execute(serve)`, `var app = venom.New()` at package level, `func run(app *venom.App) { app.Build(serve) }`;
+- a function of the same package, called by name, that returns exactly one `*venom.App` or `venom.App`: `app := newApp(); app.Execute(serve)` or `newApp().Execute(serve)`.
+
+It does not follow an app that is:
+
+- held in a struct field or reached through any other selector or an index (`s.app.Execute(serve)`, `apps[0].Execute(serve)`);
+- returned by a method (`s.App().Execute(serve)`), by a function of another package, or as one of several results;
+- reached through a dot import (`import . "github.com/shakefu/venom"`);
+- typed as an alias or wrapper of `App` (`type myApp = venom.App`, or a struct embedding `*venom.App`).
+
+Only functions passed by bare name are registered (`serve`, not `pkg.Serve` or a function literal). `venom generate` prints a warning on standard error for each skipped call that passes one of the package's functions, with the file, line and call:
+
+```text
+main.go:23: warning: s.app.Execute(serve) was not recognised as a venom app call, so its functions were not registered
+```
+
+To fix one, assign the app to a local variable of a recognised shape first (`app := venom.New(...)`, or `var app *venom.App = s.app`) and call `Execute` or `Build` on that.
+
 **`venom: expected a function, got <type>`**
 — A non-function value was passed to `venom.Execute()`. Every argument must be a function, not a method value or a non-function type.
 
@@ -826,11 +848,23 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
 **`venom: <func>: variadic positional arg "<name>" must have type []string, got "<type>"`**
 — Variadic positional arguments must be typed `[]string`. Other slice types are not supported.
 
-**A parameter does not appear as a flag**
-— The parameter's Go type is not in the supported set (`string`, `int`, `int64`, `float64`, `bool`, `[]string`, `time.Duration`). Unsupported types do not register a flag and return an error if command execution reaches them. Use a supported type and parse inside the function body.
+**`gen: <func>: parameter "<name>": unsupported type "<type>" for a flag; use ...`**
+— `venom generate` stops because the parameter's Go type is not in the supported set (`string`, `int`, `int64`, `float64`, `bool`, `[]string`, `time.Duration`). The same error names `a live parameter` for a `*venom.Setting[T]` whose `T` is outside the set, and `a positional argument` for an `@arg`. Use a supported type and parse inside the function body.
 
-**Duplicate short flag panic at startup**
-— Two parameters on the same command share the same `@short` letter. Cobra panics when duplicate shorthand flags are registered. Use unique `@short` values or remove the duplicate.
+**`gen: <func>: parameters "<a>" and "<b>" both begin on line <N> and would share the annotations of one comment; ...`**
+— Annotations are read from the comment on the line a parameter starts on, so two parameters on one line (`a int, b string, // @short x`) would both get them. Put each annotated parameter on its own line. Several names of one type (`a, b int, // @desc "..."`) are one declaration and share the comment on purpose.
+
+**A parameter does not appear as a flag**
+— Metadata registered by hand, without `venom generate`, carries a type outside the supported set. Such a parameter registers no flag and returns an unsupported parameter type error if command execution reaches it.
+
+**`gen: <func>: parameters "<a>" and "<b>" both use @short "<x>"` or `... both derive the flag name "<flag>"; rename one`**
+— Two parameters of one function share a `@short` letter, or their names become the same flag (`httpPort` and `HTTPPort` are both `--http-port`). `venom generate` stops here because pflag would panic when the command is built. Use unique `@short` values and names.
+
+**`gen: <func>: parameter "<name>": @short "<x>" must be exactly one ASCII character`**
+— A shorthand is a single ASCII character, such as `// @short p`.
+
+**`gen: <func>: parameter "<name>": flag name "help" needs type bool, got "<type>"; rename the parameter`**
+— A parameter named `help` takes the place of cobra's own `--help` flag, and cobra reads that flag as a bool on every run. Rename the parameter, or make it a `bool` if you mean to replace `--help`.
 
 **`venom: setting "<key>" from env: …` (or `from config`) when a command runs**
 — A setting's environment or config-file value failed `Parse`, `Validate` or conversion. Fix or unset the value; `myapp config` still runs and shows the error with the values in effect. For a live parameter, only the commands that declare it fail, and giving its flag on the command line overrides the bad value.

@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://shakefu.github.io/yass/v1.schema.json
 ---
 description: >
-  The observed Venom runtime contract: App construction and options, fresh preparation,
+  The Venom runtime contract: App construction and options, fresh preparation,
   viper setup and flag binding, command-tree construction and invocation, extension
   application, Execute and Build, version resolution, and exit-code selection.
 version: v1
@@ -59,6 +59,9 @@ ERROR:
 - WHEN: metadata resolution, viper setup, an extension, or fang dispatch returns an error
   MUST: exit with the code ExitCodePolicy selects for that error
   USES: ExitCodePolicy
+- WHEN: two supplied functions resolve to the same command path, including one function supplied twice
+  MUST: print the duplicate_command_path error once to standard error and exit with code 1, without building a command tree
+  USES: AppPreparation
 SIDE-EFFECT:
 - WHEN: preparation succeeds
   MUST: dispatch the constructed root through fang with a background context and fang.WithVersion carrying the resolved version
@@ -90,6 +93,9 @@ ERROR:
 - WHEN: a supplied value is not a function
   MUST: panic rather than return an error
   CONFORMS: registry@MetadataLookup::ERROR
+- WHEN: two supplied functions resolve to the same command path, including one function supplied twice
+  MUST: return a nil cobra root, a nil viper instance, and the duplicate_command_path error
+  USES: AppPreparation
 INVARIANT:
 - MUST-NOT: dispatch the constructed command through fang or cobra
 ---
@@ -130,7 +136,7 @@ RETURN:
 - WHEN: a final command's path equals an already-created placeholder
   MUST: replace that placeholder with the final command, moving the placeholder's children beneath it, so the command is executable and keeps its descendants
 - WHEN: a final command's path equals no existing command, or equals an already-attached executable command
-  MUST: attach it as a new child without deduplicating equal final paths
+  MUST: attach it as a new child without deduplicating equal final paths, a case App preparation rejects before the tree is built
 ERROR:
 - WHEN: registered metadata has an empty command path
   MUST: panic while selecting the final path segment
@@ -236,6 +242,10 @@ design: AppPreparation
 type: procedure
 content: |
   1. Resolve every supplied function to registered metadata, aborting on the first error.
+     Then abort with the duplicate_command_path error, formatted as
+     "venom: functions %s and %s both map to command %q" with the two FullNames in
+     supplied order and the space-joined command path, when two supplied functions
+     have equal command paths.
   2. Create a fresh viper instance and configure it, aborting on a config-file error.
   3. Build a fresh cobra command tree using that viper instance. When WithConfigCommand
      was given, add the built-in config command to the root, aborting when its name

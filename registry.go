@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -126,8 +128,87 @@ func lookupMeta(fn interface{}) (*FuncMeta, error) {
 	defer mu.Unlock()
 	meta, ok := registry[name]
 	if !ok {
+		// A main package under go test is named by its import path
+		// (registry@MainPackageFallback).
+		if alt, isOwn := mainPackageName(name, binaryPackagePath()); isOwn {
+			meta, ok = registry[alt]
+		}
+	}
+	if !ok {
 		return nil, fmt.Errorf("venom: no metadata registered for %s; did you run go generate?", name)
 	}
-	meta.Func = fn
+	meta.Func = sliceCallable(fn)
 	return meta, nil
+}
+
+// binaryPackagePath returns the path the go command recorded for this binary:
+// the import path of a program's main package or, in a test binary, of the
+// package under test, with ".test" appended unless that package is itself a
+// main package. It is "" when the binary carries no build information.
+var binaryPackagePath = sync.OnceValue(func() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	return info.Path
+})
+
+// mainPackageName implements registry@MainPackageFallback: when name, a
+// runtime function name, belongs to the package at import path binaryPkg, it
+// returns the name the generator registered for that function in a main
+// package, "main." and the rest. A function of any other package yields
+// false, so the fallback never resolves across packages.
+func mainPackageName(name, binaryPkg string) (string, bool) {
+	for _, pkg := range []string{binaryPkg, strings.TrimSuffix(binaryPkg, ".test")} {
+		if pkg == "" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(name, escapeImportPath(pkg)+"."); ok && rest != "" {
+			return "main." + rest, true
+		}
+	}
+	return "", false
+}
+
+// escapeImportPath returns the symbol prefix the Go linker gives a package
+// with import path path (registry@RuntimeFunctionName): control characters,
+// spaces, non-ASCII bytes, '%', '"' and every dot after the last slash become
+// %xx. The generator applies the same escaping to FullName.
+func escapeImportPath(path string) string {
+	const hex = "0123456789abcdef"
+	slash := strings.LastIndex(path, "/")
+	var b strings.Builder
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c <= ' ' || (c == '.' && i > slash) || c == '%' || c == '"' || c >= 0x7F {
+			b.WriteByte('%')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&0xF])
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// sliceCallable returns fn in the form dispatch calls it, with one value per
+// parameter (registry@MetadataLookup). A variadic function is wrapped so its
+// final parameter takes the slice the generator declares for it: a
+// "...string" parameter has metadata type "[]string" (parameters@TypeRendering)
+// and reflect's Call would otherwise take that slice for a single element.
+func sliceCallable(fn interface{}) interface{} {
+	v := reflect.ValueOf(fn)
+	t := v.Type()
+	if !t.IsVariadic() {
+		return fn
+	}
+	in := make([]reflect.Type, t.NumIn())
+	for i := range in {
+		in[i] = t.In(i)
+	}
+	out := make([]reflect.Type, t.NumOut())
+	for i := range out {
+		out[i] = t.Out(i)
+	}
+	return reflect.MakeFunc(reflect.FuncOf(in, out, false), v.CallSlice).Interface()
 }
