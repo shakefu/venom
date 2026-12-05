@@ -835,8 +835,14 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
 **A parameter does not appear as a flag**
 — Metadata registered by hand, without `venom generate`, carries a type outside the supported set. Such a parameter registers no flag and returns an unsupported parameter type error if command execution reaches it.
 
-**Duplicate short flag panic at startup**
-— Two parameters on the same command share the same `@short` letter. Cobra panics when duplicate shorthand flags are registered. Use unique `@short` values or remove the duplicate.
+**`gen: <func>: parameters "<a>" and "<b>" both use @short "<x>"` or `... both derive the flag name "<flag>"; rename one`**
+— Two parameters of one function share a `@short` letter, or their names become the same flag (`httpPort` and `HTTPPort` are both `--http-port`). `venom generate` stops here because pflag would panic when the command is built. Use unique `@short` values and names.
+
+**`gen: <func>: parameter "<name>": @short "<x>" must be exactly one ASCII character`**
+— A shorthand is a single ASCII character, such as `// @short p`.
+
+**`gen: <func>: parameter "<name>": flag name "help" needs type bool, got "<type>"; rename the parameter`**
+— A parameter named `help` takes the place of cobra's own `--help` flag, and cobra reads that flag as a bool on every run. Rename the parameter, or make it a `bool` if you mean to replace `--help`.
 
 **`venom: setting "<key>" from env: …` (or `from config`) when a command runs**
 — A setting's environment or config-file value failed `Parse`, `Validate` or conversion. Fix or unset the value; `myapp config` still runs and shows the error with the values in effect. For a live parameter, only the commands that declare it fail, and giving its flag on the command line overrides the bad value.
