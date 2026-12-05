@@ -829,6 +829,9 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
 **`gen: <func>: parameter "<name>": unsupported type "<type>" for a flag; use ...`**
 — `venom generate` stops because the parameter's Go type is not in the supported set (`string`, `int`, `int64`, `float64`, `bool`, `[]string`, `time.Duration`). The same error names `a live parameter` for a `*venom.Setting[T]` whose `T` is outside the set, and `a positional argument` for an `@arg`. Use a supported type and parse inside the function body.
 
+**`gen: <func>: parameters "<a>" and "<b>" both begin on line <N> and would share the annotations of one comment; ...`**
+— Annotations are read from the comment on the line a parameter starts on, so two parameters on one line (`a int, b string, // @short x`) would both get them. Put each annotated parameter on its own line. Several names of one type (`a, b int, // @desc "..."`) are one declaration and share the comment on purpose.
+
 **A parameter does not appear as a flag**
 — Metadata registered by hand, without `venom generate`, carries a type outside the supported set. Such a parameter registers no flag and returns an unsupported parameter type error if command execution reaches it.
 
