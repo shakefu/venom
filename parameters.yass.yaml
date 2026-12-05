@@ -17,8 +17,9 @@ INPUT:
 RETURN:
 - MUST: skip every parameter whose rendered type is context.Context wherever it appears
 - MUST: take a field's annotations from the first comment that begins on the same source line as the field's first token, applying them to every name that field declares
-- WHEN: several fields begin on one source line
-  MUST: apply that same first comment to each of them, ignoring later comments on the line
+- WHEN: several fields begin on one source line and SharedCommentLine does not reject them
+  MUST: read each field's annotations from that line's first comment alone, ignoring later comments on the line
+  USES: SharedCommentLine
 - MUST-NOT: read annotations from a comment on the line above a parameter
 - WHEN: a non-context parameter carries no arg annotation
   MUST: emit flag metadata for every declared name
@@ -50,6 +51,9 @@ ERROR:
 - WHEN: more than one check fails for a function
   MUST: return only the error of the first failing check in ExtractionChecks order
   USES: ExtractionChecks
+- WHEN: SharedCommentLine finds two parameter fields that would share the annotations of one comment
+  MUST: return the shared_comment error
+  USES: ExtractionErrors
 INVARIANT:
 - MUST-NOT: enforce context-first placement, a return signature, or positional structural invariants during extraction
 - MUST-NOT: emit metadata for a parameter field that declares no name, or check its type
@@ -395,17 +399,42 @@ content: |
   error Generate returns; no later check runs and no generated file is written for the
   package.
   Walk the parameter fields in declaration order, skipping context.Context fields and
-  fields that declare no name. For each declared name of a field, in order, apply in
-  this order:
+  fields that declare no name. For each field, first apply SharedCommentLine and return
+  shared_comment when it rejects the field. Then, for each declared name of the field,
+  in order, apply in this order:
     1. A live parameter type with an arg annotation: the live-positional error.
     2. The parameter's type against SupportedParameterTypes for its role:
        unsupported_live_type for a live parameter, unsupported_positional_type for a
        positional parameter, unsupported_flag_type otherwise.
   The error of each check is the one ParameterExtraction's ERROR slot assigns to it.
 ---
+design: SharedCommentLine
+type: algorithm
+content: |
+  A parameter field is one entry of the parameter list: one type with the names it
+  declares, so "a, b int" is one field declaring two names and "a int, b string" is two
+  fields.
+  A field's annotations come from the first comment that begins on the source line of
+  the field's first token, so two fields beginning on one line would read the same
+  comment and silently receive the same annotations.
+  Count only fields that declare one or more names and whose rendered type is not
+  context.Context; the others receive no annotations.
+  Reject a counted field when another counted field of the same function begins on the
+  same source line and that line's first comment carries one or more of the parameter
+  annotations AnnotationCatalog lists: short, default, desc, required, secret or arg.
+  The error names the first declared name of each of the first two counted fields on
+  the line, in declaration order, and the line number.
+  Nothing is rejected when the comment carries none of those annotations, when the
+  line has no comment, or when the only other fields on the line are uncounted, so a
+  one-line signature with a context.Context and one annotated parameter stays valid, as
+  does one field declaring several names, which all receive the annotations.
+---
 design: ExtractionErrors
 type: catalog
 content:
+  shared_comment:
+    message: "gen: %s: parameters %q and %q both begin on line %d and would share the annotations of one comment; declare each annotated parameter on its own line"
+    arguments: FullName of the function, first declared name of the first field on the line, first declared name of the second field on the line, the line number
   unsupported_flag_type:
     message: "gen: %s: parameter %q: unsupported type %q for a flag; use string, int, int64, float64, bool, []string or time.Duration"
     arguments: FullName of the function, parameter name, rendered type
