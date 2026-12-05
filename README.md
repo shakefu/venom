@@ -808,6 +808,28 @@ go build -ldflags "-X main.version=$(git describe --tags)" .
 **`venom: no metadata registered for main.serve; did you run go generate?`**
 — The function was passed to `venom.Execute()` but has no entry in `venom_gen.go`. Run `go generate ./...` to regenerate registration code.
 
+If the error survives regenerating, `venom generate` did not recognise the call. It reads the source without type-checking it, and finds an `Execute` or `Build` call only when the receiver is visibly venom:
+
+- the package itself: `venom.Execute(serve)`, also under a renamed import (`v.Execute(serve)`);
+- `venom.New(...)` directly: `venom.New(opts...).Execute(serve)`;
+- a variable, parameter, receiver or named result that is declared as `venom.App` or `*venom.App`, or initialised from `venom.New(...)`: `app := venom.New(); app.Execute(serve)`, `var app = venom.New()` at package level, `func run(app *venom.App) { app.Build(serve) }`;
+- a function of the same package, called by name, that returns exactly one `*venom.App` or `venom.App`: `app := newApp(); app.Execute(serve)` or `newApp().Execute(serve)`.
+
+It does not follow an app that is:
+
+- held in a struct field or reached through any other selector or an index (`s.app.Execute(serve)`, `apps[0].Execute(serve)`);
+- returned by a method (`s.App().Execute(serve)`), by a function of another package, or as one of several results;
+- reached through a dot import (`import . "github.com/shakefu/venom"`);
+- typed as an alias or wrapper of `App` (`type myApp = venom.App`, or a struct embedding `*venom.App`).
+
+Only functions passed by bare name are registered (`serve`, not `pkg.Serve` or a function literal). `venom generate` prints a warning on standard error for each skipped call that passes one of the package's functions, with the file, line and call:
+
+```text
+main.go:23: warning: s.app.Execute(serve) was not recognised as a venom app call, so its functions were not registered
+```
+
+To fix one, assign the app to a local variable of a recognised shape first (`app := venom.New(...)`, or `var app *venom.App = s.app`) and call `Execute` or `Build` on that.
+
 **`venom: expected a function, got <type>`**
 — A non-function value was passed to `venom.Execute()`. Every argument must be a function, not a method value or a non-function type.
 
