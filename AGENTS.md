@@ -23,11 +23,15 @@ extension hooks, `Build`, version reporting, troubleshooting).
   `config_command.go` (the opt-in built-in `config` command,
   `WithConfigCommand`/`ConfigCommand`; spec `settings@ConfigCommand`).
 - `gen/` — code generator: finds `venom.Execute()` and `App.Build()` calls,
-  parses the comment annotations, writes `venom_gen.go`. Golden test in
+  parses the comment annotations, writes `venom_gen.go`. It rejects what the
+  runtime cannot run (unsupported parameter types, clashing flags; errors in
+  `parameters@ExtractionErrors`) and warns about Execute/Build calls it could
+  not attribute to venom (`generation@SkippedCallWarning`). Golden test in
   `gen/testdata/simple/` (`input.go` → `expected_gen.go`); there is no
-  `-update` flag, so edit the expected file by hand.
+  `-update` flag, so edit the expected file by hand. `gen/compiled_test.go`
+  compiles temporary modules against this checkout with the `go` command.
 - `cmd/venom/` — the `venom` binary; `venom generate [dir]` wraps
-  `gen.Generate`.
+  `gen.GenerateWithWarnings`, sending warnings to standard error.
 - `example/` — seven runnable programs (`basic/`, `subcommands/`,
   `extensions/`, `build/`, `settings/`, `livesource/`, `toxin/`; README
   "Documentation" describes them), each with its `venom_gen.go` committed.

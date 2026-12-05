@@ -13,6 +13,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -58,7 +59,21 @@ type argInfo struct {
 // Generate is the main entry point. It parses all .go files in dir (excluding
 // *_test.go and venom_gen.go), finds venom.Execute() and App.Build() calls,
 // extracts function metadata, and writes venom_gen.go.
+//
+// An Execute or Build call that passes the package's functions but is not
+// recognised as a venom app registers nothing; Generate reports each one as a
+// warning line on os.Stderr. Use GenerateWithWarnings to send them elsewhere.
 func Generate(dir string) error {
+	return GenerateWithWarnings(dir, os.Stderr)
+}
+
+// GenerateWithWarnings is Generate with the skipped-call warnings written to
+// warnings instead of os.Stderr (generation@SkippedCallWarning). A nil writer
+// discards them. Warnings never change the result.
+func GenerateWithWarnings(dir string, warnings io.Writer) error {
+	if warnings == nil {
+		warnings = io.Discard
+	}
 	fset := token.NewFileSet()
 
 	// Parse all Go files in the directory.
@@ -88,7 +103,12 @@ func Generate(dir string) error {
 		}
 
 		disc := newDiscovery(files)
-		funcNames := disc.findExecuteCalls(files)
+		funcNames, skipped := disc.findExecuteCalls(files)
+		for _, call := range skipped {
+			// A failed write is ignored: warnings are advisory.
+			_, _ = fmt.Fprintf(warnings, "%s:%d: warning: %s was not recognised as a venom app call, so its functions were not registered\n",
+				fset.Position(call.Pos()).Filename, fset.Position(call.Pos()).Line, types.ExprString(call))
+		}
 		if len(funcNames) == 0 {
 			continue
 		}
@@ -234,6 +254,9 @@ type pkgDecl[T ast.Node] struct {
 type discovery struct {
 	// venomName is the identifier each file binds to the venom package.
 	venomName map[*ast.File]string
+	// importsVenom holds the files that import venom in any form, including
+	// the dot and blank imports that bind no package identifier.
+	importsVenom map[*ast.File]bool
 	// vars and funcs index package-level variable and function declarations.
 	vars  map[string]pkgDecl[*ast.ValueSpec]
 	funcs map[string]pkgDecl[*ast.FuncDecl]
@@ -242,9 +265,10 @@ type discovery struct {
 // newDiscovery indexes the package's files.
 func newDiscovery(files []*ast.File) *discovery {
 	d := &discovery{
-		venomName: make(map[*ast.File]string),
-		vars:      make(map[string]pkgDecl[*ast.ValueSpec]),
-		funcs:     make(map[string]pkgDecl[*ast.FuncDecl]),
+		venomName:    make(map[*ast.File]string),
+		importsVenom: make(map[*ast.File]bool),
+		vars:         make(map[string]pkgDecl[*ast.ValueSpec]),
+		funcs:        make(map[string]pkgDecl[*ast.FuncDecl]),
 	}
 
 	for _, file := range files {
@@ -253,6 +277,7 @@ func newDiscovery(files []*ast.File) *discovery {
 			if err != nil || path != venomImportPath {
 				continue
 			}
+			d.importsVenom[file] = true
 			name := "venom"
 			if imp.Name != nil {
 				name = imp.Name.Name
@@ -295,10 +320,9 @@ func newDiscovery(files []*ast.File) *discovery {
 
 // findExecuteCalls walks the files in order and returns the identifier
 // arguments of every venom Execute or Build call. Both register the same set
-// of command functions; the gen tool treats them identically.
-func (d *discovery) findExecuteCalls(files []*ast.File) []string {
-	var funcNames []string
-
+// of command functions; the gen tool treats them identically. It also returns
+// the skipped calls generation@SkippedCallWarning defines, in the same order.
+func (d *discovery) findExecuteCalls(files []*ast.File) (funcNames []string, skipped []*ast.CallExpr) {
 	for _, file := range files {
 		ast.Inspect(file, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
@@ -307,6 +331,9 @@ func (d *discovery) findExecuteCalls(files []*ast.File) []string {
 			}
 
 			if !d.isExecuteCall(file, call) {
+				if d.isSkippedCall(file, call) {
+					skipped = append(skipped, call)
+				}
 				return true
 			}
 
@@ -321,7 +348,33 @@ func (d *discovery) findExecuteCalls(files []*ast.File) []string {
 		})
 	}
 
-	return funcNames
+	return funcNames, skipped
+}
+
+// isSkippedCall reports whether call, which appears in file and is not an
+// accepted venom call, looks like one that was meant to register functions:
+// an Execute or Build selector call, in a file that imports venom, passing a
+// package-level function by name (generation@SkippedCallWarning).
+func (d *discovery) isSkippedCall(file *ast.File, call *ast.CallExpr) bool {
+	fn, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || (fn.Sel.Name != "Execute" && fn.Sel.Name != "Build") || !d.importsVenom[file] {
+		return false
+	}
+	for _, arg := range call.Args {
+		ident, ok := arg.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if ident.Obj == nil {
+			// Not declared in this file: a function of another file.
+			if _, ok := d.funcs[ident.Name]; ok {
+				return true
+			}
+		} else if decl, ok := ident.Obj.Decl.(*ast.FuncDecl); ok && decl.Recv == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // isExecuteCall reports whether call, which appears in file, is an Execute or

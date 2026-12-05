@@ -3,8 +3,9 @@
 description: >
   The standalone venom code-generator command. Its root registers one generate subcommand
   (cobra adds its default help and completion commands),
-  which accepts an optional package directory, delegates to gen.Generate, and uses the
-  process's simple error-and-exit policy: the error is printed once and the process exits 1.
+  which accepts an optional package directory, delegates to gen.GenerateWithWarnings with
+  standard error as the warning writer, and uses the process's simple error-and-exit
+  policy: the error is printed once and the process exits 1.
 version: v1
 ---
 spec: VenomCli
@@ -32,8 +33,14 @@ INPUT:
 - WHEN: dir is supplied
   MUST: use that argument unchanged as the generation directory
 RETURN:
-- MUST: return the result of gen.Generate on the selected directory
-  SEE: generation@Generate
+- MUST: return the result of gen.GenerateWithWarnings on the selected directory
+  SEE: generation@GenerateWithWarnings
+SIDE-EFFECT:
+- MUST: pass the command's standard error stream to gen.GenerateWithWarnings as the warning writer, so skipped-call warnings reach standard error
+  SEE: generation@SkippedCallWarning
+- MUST-NOT: write a warning to standard output
+- WHEN: generation succeeds with warnings
+  MUST: exit with code 0
 ERROR:
 - WHEN: more than one positional argument is supplied
   MUST: return Cobra's MaximumNArgs validation error through root.Execute
