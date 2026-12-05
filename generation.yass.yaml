@@ -76,6 +76,8 @@ RETURN:
   CONFORMS: parameters@ParameterExtraction
 - MUST: represent the generated source with the shape GeneratedFileShape defines
   USES: GeneratedFileShape
+- MUST: write as FullName the name RuntimeFunctionName gives the function in the program or library the package builds, with the import path escaped
+  USES: registry@RuntimeFunctionName
 ERROR:
 - WHEN: no function declaration without a receiver has the discovered identifier as its name in the package's parsed files
   MUST: 'return an error formatted as "gen: function %q not found in source files" with that identifier'
@@ -184,12 +186,17 @@ content: |
   A go.mod with no module directive, or whose directive yields no path (empty, an
   empty block, or a malformed quoted string), is skipped and the search continues
   upward.
-  FullName is not guaranteed to equal the runtime function name registry lookup uses:
-  it differs when the last import-path element contains a dot (the runtime writes
-  %2e) and for a main package compiled as a test binary (the runtime uses the import
-  path rather than "main").
   When no module directive is found, retain the parsed package name.
+  For a non-main package, escape the resulting import path as the registry's
+  RuntimeFunctionName design states, so a directory named pk.g in module
+  example.com/mod yields example.com/mod/pk%2eg. "main" is never escaped.
   Append a dot and the unqualified function name to form FullName.
+  FullName then equals the runtime function name registry lookup uses, with one
+  exception the generator leaves to the runtime: a main package compiled as the test
+  binary of that package is named by its import path, and the registry's
+  MainPackageFallback resolves it to the "main." registration. The generator writes
+  one registration per function and never a second one under the import path, so the
+  generated source of a main package does not depend on where the package lives.
 ---
 design: GeneratedFileShape
 type: schema

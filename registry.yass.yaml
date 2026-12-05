@@ -29,19 +29,25 @@ INPUT:
 RETURN:
 - WHEN: the function's runtime-qualified name, taken verbatim from runtime.FuncForPC, is registered
   MUST: return its registered metadata pointer
+  USES: RuntimeFunctionName
 - WHEN: the supplied function is not variadic
   MUST: assign the supplied function value to the returned metadata's Func field
 - WHEN: the supplied function is variadic
   MUST: assign to the returned metadata's Func field a function with the same parameters and results whose final parameter is the slice []T in place of ...T, and which calls the supplied function with that slice's elements as its variadic arguments
+- WHEN: the function's runtime-qualified name is not registered and MainPackageFallback yields a name that is registered
+  MUST: return the metadata pointer registered under the name MainPackageFallback yields
+  USES: MainPackageFallback
 ERROR:
 - WHEN: the supplied value is not a function
   MUST: 'panic with "venom: expected a function, got %T" using the supplied value''s type'
 - WHEN: the function's program counter cannot be resolved to a runtime function
   MUST: 'panic with "venom: cannot resolve function name for %T" using the supplied value''s type'
-- WHEN: no metadata is registered under the function's runtime-qualified name
-  MUST: return the unregistered_metadata error with that name
+- WHEN: no metadata is registered under the function's runtime-qualified name, nor under a name MainPackageFallback yields for it
+  MUST: return the unregistered_metadata error with the runtime-qualified name
   USES: MetadataLookupFailures
 INVARIANT:
+- MUST-NOT: return for a function of one package metadata registered for a function of another package
+  SEE: MainPackageFallback
 - MUST: leave Func callable by reflection with exactly one value per parameter, because dispatch passes a variadic parameter's values as one []string
   SEE: parameters@TypeRendering
 ---
@@ -92,6 +98,57 @@ content:
   variadic_not_slice:
     order: 5
     message: "venom: %s: variadic positional arg %q must have type []string, got %q"
+---
+design: RuntimeFunctionName
+type: algorithm
+content: |
+  The name runtime.FuncForPC reports for a package-level function, which is the key the
+  registry is read by and therefore the FullName the generator must write.
+  It is the package's symbol prefix, one dot, and the function name.
+  The symbol prefix of the main package of a program is "main", whatever its import
+  path.
+  The symbol prefix of every other package is its import path escaped as the Go linker
+  escapes it. Each of these bytes is replaced by a percent sign and its two lowercase
+  hexadecimal digits:
+  - a byte at or below 0x20 (space and control characters);
+  - a byte at or above 0x7F;
+  - a percent sign;
+  - a double quote;
+  - a dot that comes after the last slash of the path, or anywhere when the path has
+    no slash.
+  Every other byte is kept. So example.com/mod/pk.g becomes example.com/mod/pk%2eg,
+  gopkg.in/yaml.v3 becomes gopkg.in/yaml%2ev3, and example.com/mod/cmd/app is unchanged.
+  One package has two prefixes. A main package compiled into the test binary that go
+  test builds for it is not that binary's main package, so there its prefix is its
+  escaped import path, not "main". MainPackageFallback covers that case.
+---
+design: MainPackageFallback
+type: algorithm
+content: |
+  The generator registers a function of a main package under "main." and its name,
+  its runtime name in the program the package builds. In the test binary go test
+  builds for that package the same function is named by the package's escaped import
+  path, so the exact lookup misses and a test in a main package could not Build or
+  Execute its own commands.
+  When the exact lookup misses:
+  1. Read the binary's own package path, the Path field of
+     runtime/debug.ReadBuildInfo. For an ordinary program it is the import path of its
+     main package. For a test binary it is the import path of the package under test
+     when that package is a main package, and that import path followed by ".test"
+     otherwise. When build information is unavailable or Path is empty, yield nothing.
+  2. Take as candidates the path as read and, when it ends in ".test", the path
+     without that suffix, in that order. Escape each as RuntimeFunctionName states.
+     For the first candidate whose escaped form and one dot begin the function's
+     runtime name with something left after the dot, yield "main." followed by the
+     rest of the name after that dot. When no candidate does, yield nothing.
+  The fallback cannot cross packages. Only a function of the binary's own package
+  qualifies, and a main package cannot be imported, so the "main."-qualified entries a
+  binary holds can only come from that same package. A function of any other package
+  never yields a name, however it is named, and fails with unregistered_metadata.
+  In an ordinary program the main package's functions are already named "main.", no
+  runtime name begins with the binary's package path, and the fallback never applies.
+  The unregistered_metadata error always carries the runtime name, not the fallback
+  name.
 ---
 design: MetadataLookupFailures
 type: catalog

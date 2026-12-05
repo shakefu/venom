@@ -144,3 +144,193 @@ func TestRun(t *testing.T) {
 		t.Fatalf("go test failed: %v\n%s", err, out)
 	}
 }
+
+// goRun runs "go run" for one package of the module in dir with args and
+// returns its combined output and error.
+func goRun(t *testing.T, dir, pkg string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("go", append([]string{"run", pkg}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOPROXY=off", "GOWORK=off")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	return out.String(), err
+}
+
+// yass: generation@FunctionRegistration::RETURN[9]#e4fe75a3
+func TestEscapeImportPath(t *testing.T) {
+	for path, want := range map[string]string{
+		"example.com/mod/cmd/app": "example.com/mod/cmd/app",
+		"example.com/mod/pk.g":    "example.com/mod/pk%2eg",
+		"gopkg.in/yaml.v3":        "gopkg.in/yaml%2ev3",
+		"example.com":             "example%2ecom",
+		"a/b c":                   "a/b%20c",
+		"a/100%":                  "a/100%25",
+		"a/caf\u00e9":             "a/caf%c3%a9",
+	} {
+		if got := escapeImportPath(path); got != want {
+			t.Errorf("escapeImportPath(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// A package whose directory name contains a dot is named with %2e by the Go
+// runtime. The generated FullName must carry the same escaping, or the
+// compiled package cannot find its own registration.
+//
+// yass: generation@FunctionRegistration::RETURN[9]#e4fe75a3
+// yass: registry@MetadataLookup::RETURN[1]#f29bd3af
+func TestCompiledDottedPackagePath(t *testing.T) {
+	dir := tempModule(t, map[string]string{
+		"pk.g/lib.go": `package pkg
+
+import (
+	"context"
+
+	"github.com/shakefu/venom"
+)
+
+var Port int
+
+func Serve(
+	ctx context.Context,
+	port int, // @default 8080
+) error {
+	Port = port
+	return nil
+}
+
+func Version(ctx context.Context) error { return nil }
+
+func Run(args ...string) error {
+	root, _, err := venom.New(venom.WithName("pkg")).Build(Serve, Version)
+	if err != nil {
+		return err
+	}
+	root.SetArgs(args)
+	return root.Execute()
+}
+`,
+		"pk.g/lib_test.go": `package pkg
+
+import "testing"
+
+func TestRun(t *testing.T) {
+	if err := Run("serve", "--port", "9"); err != nil {
+		t.Fatal(err)
+	}
+	if Port != 9 {
+		t.Fatalf("Port = %d, want 9", Port)
+	}
+}
+`,
+	}, "pk.g")
+
+	generated, err := os.ReadFile(filepath.Join(dir, "pk.g", "venom_gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `FullName:    "example.com/mod/pk%2eg.Serve",`; !strings.Contains(string(generated), want) {
+		t.Errorf("generated file lacks %s:\n%s", want, generated)
+	}
+	if out, err := goTest(t, dir, "./pk.g"); err != nil {
+		t.Fatalf("go test failed: %v\n%s", err, out)
+	}
+}
+
+// A main package is registered under "main.", its name in the program. The
+// test binary go test builds for it names the same functions by import path;
+// a test there must still be able to Build its own commands, the program must
+// keep working, and a function of another package must not borrow a "main."
+// registration of the same name.
+//
+// yass: registry@MetadataLookup::RETURN[4]#10fe8d03
+// yass: registry@MetadataLookup::INVARIANT[1]#82dd680d
+// yass: registry@MetadataLookup::ERROR[3]#0276290f
+func TestCompiledMainPackageUnderTest(t *testing.T) {
+	dir := tempModule(t, map[string]string{
+		"cmd/app/main.go": `package main
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/shakefu/venom"
+)
+
+var gotPort int
+
+func Serve(
+	ctx context.Context,
+	port int, // @short p @default 8080
+) error {
+	gotPort = port
+	fmt.Println("serving on", port)
+	return nil
+}
+
+func version(ctx context.Context) error { return nil }
+
+func main() { venom.Execute(Serve, version) }
+`,
+		"cmd/app/main_test.go": `package main
+
+import (
+	"testing"
+
+	"example.com/mod/other"
+	"github.com/shakefu/venom"
+)
+
+func TestBuildOwnCommands(t *testing.T) {
+	root, _, err := venom.New(venom.WithName("app")).Build(Serve, version)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	root.SetArgs([]string{"serve", "-p", "9"})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if gotPort != 9 {
+		t.Fatalf("gotPort = %d, want 9", gotPort)
+	}
+}
+
+func TestOtherPackageDoesNotBorrowMain(t *testing.T) {
+	_, _, err := venom.New(venom.WithName("app")).Build(other.Serve)
+	want := "venom: no metadata registered for example.com/mod/other.Serve; did you run go generate?"
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %s", err, want)
+	}
+}
+`,
+		// Never generated for: other.Serve is unregistered, and shares its
+		// name with main's Serve.
+		"other/other.go": `package other
+
+import "context"
+
+func Serve(ctx context.Context, port int) error { return nil }
+`,
+	}, "cmd/app")
+
+	generated, err := os.ReadFile(filepath.Join(dir, "cmd", "app", "venom_gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := registeredNames(string(generated)); len(got) != 2 || got[0] != "main.Serve" || got[1] != "main.version" {
+		t.Errorf("registered %v, want main.Serve and main.version only", got)
+	}
+
+	if out, err := goTest(t, dir, "./cmd/app"); err != nil {
+		t.Fatalf("go test failed: %v\n%s", err, out)
+	}
+	out, err := goRun(t, dir, "./cmd/app", "serve", "--port", "7")
+	if err != nil {
+		t.Fatalf("go run failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "serving on 7") {
+		t.Errorf("go run output = %q, want it to serve on 7", out)
+	}
+}

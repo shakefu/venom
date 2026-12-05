@@ -132,6 +132,7 @@ func GenerateWithWarnings(dir string, warnings io.Writer) error {
 					pkgPath = modPath
 				}
 			}
+			pkgPath = escapeImportPath(pkgPath)
 		}
 
 		var infos []*funcInfo
@@ -821,6 +822,28 @@ func paramToFlagName(param string) string {
 			b.WriteRune(unicode.ToLower(r))
 		} else {
 			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// escapeImportPath returns the symbol prefix the Go linker gives a package
+// with import path path, as registry@RuntimeFunctionName states it: control
+// characters, spaces, non-ASCII bytes, '%', '"' and every dot after the last
+// slash become %xx. runtime.FuncForPC reports names with this prefix, so a
+// FullName written without it never matches (pk.g is pk%2eg at run time).
+func escapeImportPath(path string) string {
+	const hex = "0123456789abcdef"
+	slash := strings.LastIndex(path, "/")
+	var b strings.Builder
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c <= ' ' || (c == '.' && i > slash) || c == '%' || c == '"' || c >= 0x7F {
+			b.WriteByte('%')
+			b.WriteByte(hex[c>>4])
+			b.WriteByte(hex[c&0xF])
+		} else {
+			b.WriteByte(c)
 		}
 	}
 	return b.String()
