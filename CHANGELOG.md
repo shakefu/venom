@@ -2,6 +2,20 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.10.0 - 2026-12-09
+#### Features
+- (**gen**) warn about Execute and Build calls that were not recognised - (4aebada) - Jacob Alheid, *Claude Fable 5.2*
+#### Bug Fixes
+- (**gen**) validate flag names and shorthands at generate time - (cd99bf6) - Jacob Alheid, *Claude Fable 5.2*
+- (**gen**) reject parameters that would share one annotation comment - (4e56b8a) - Jacob Alheid, *Claude Fable 5.2*
+- (**gen**) render parameter types as Go source and reject unsupported ones - (6b411a9) - Jacob Alheid, *Claude Fable 5.2*
+- match registered names to the Go runtime's function names - (e400756) - Jacob Alheid, *Claude Fable 5.2*
+#### Documentation
+- align spec headers with generate-time validation - (ac48ce2) - Jacob Alheid, *Claude Fable 5.2*
+- list the call shapes venom generate recognises - (c45529d) - Jacob Alheid, *Claude Fable 5.2*
+
+- - -
+
 ## v0.9.1 - 2026-12-09
 #### Bug Fixes
 - reject two functions that map to the same command path - (b0dcf0b) - Jacob Alheid, *Claude Fable 5.2*
