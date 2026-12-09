@@ -46,7 +46,7 @@ ERROR:
 - WHEN: metadata resolution, viper setup, or an extension returns an error
   MUST: print that error once to standard error
 - WHEN: fang dispatch returns an error
-  MUST: print that error to standard error again, after fang's own error handler has already rendered it
+  MUST-NOT: print that error again after the fang error handler has rendered it
 - WHEN: settings collide with flags or with each other under the App's naming
   MUST: print that error once to standard error and exit with the code ExitCodePolicy selects
   SEE: settings@AppSettings
@@ -65,6 +65,9 @@ ERROR:
 SIDE-EFFECT:
 - WHEN: preparation succeeds
   MUST: dispatch the constructed root through fang with a background context and fang.WithVersion carrying the resolved version
+- WHEN: fang dispatch returns an error
+  MUST: have fang render that error once through an error handler that follows DispatchErrorRendering
+  USES: DispatchErrorRendering
 - WHEN: preparation and dispatch succeed
   MUST: return normally without calling os.Exit
 INVARIANT:
@@ -331,6 +334,20 @@ content: |
   exist; otherwise nil so Cobra applies its default argument handling.
   Flags: one registered flag for each supported flag-parameter type, using the metadata
   name, shorthand, parsed default, and description.
+---
+design: DispatchErrorRendering
+type: algorithm
+content: |
+  Write to the writer fang supplies, which wraps the root command's error stream.
+  Write fang's styled error header as one line.
+  Write the error's message as fang's error text style renders it with the style's text
+  transform and width removed, so the message appears exactly as the error gives it:
+  no word is recapitalised, no punctuation is added, and no line is wrapped. The style's
+  left margin stays.
+  Write an empty line.
+  When the message begins with "flag needs an argument:", "unknown flag:",
+  "unknown shorthand flag:", "unknown command" or "invalid argument", write fang's hint
+  line "Try --help for usage." and another empty line.
 ---
 design: ExitCodePolicy
 type: algorithm
