@@ -34,6 +34,11 @@ RETURN:
   MUST-NOT: set Live in its metadata
 - MUST: render every parameter type by TypeRendering
   USES: TypeRendering
+- WHEN: a positional parameter is declared before a flag parameter in one function
+  MUST: set Index on every flag and positional parameter of that function to its one-based place among the non-context parameters
+  USES: ArgumentOrder
+- WHEN: no positional parameter is declared before a flag parameter in one function
+  MUST: leave Index zero on every parameter of that function
 ERROR:
 - WHEN: a parameter whose type is a live parameter type carries an arg annotation
   MUST: 'return an error formatted as "gen: %s: parameter %q: a live parameter cannot be a positional argument" with the FullName of the function and the parameter name'
@@ -338,6 +343,7 @@ content: |
   For a live parameter, Type is the rendered type argument of Setting, such as "int"
   for *venom.Setting[int].
   Secret: true when secret is present and otherwise false, emitted only when true.
+  Index: the place ArgumentOrder gives the parameter, emitted only when nonzero.
 ---
 design: PositionalMetadata
 type: schema
@@ -350,6 +356,22 @@ content: |
   Cardinality: required, optional, or variadic.
   Default: default annotation text, emitted only when nonempty.
   Desc: desc annotation text, emitted only when nonempty.
+  Index: the place ArgumentOrder gives the parameter, emitted only when nonzero.
+---
+design: ArgumentOrder
+type: algorithm
+content: |
+  Index is a parameter's one-based place among the function's non-context parameters in
+  declaration order, counting flag and positional parameters together.
+  Extraction sets Index on every flag and positional parameter of a function in which a
+  positional parameter is declared before a flag parameter, and leaves Index zero on
+  every parameter of any other function. A function whose flags all come before its
+  positional arguments therefore generates the same source as before Index existed.
+  At dispatch, when the Index of every parameter is zero, pass the flag values in Params
+  order followed by the positional values in PositionalArgs order. Otherwise pass each
+  value at the place its Index gives.
+  Register rejects metadata whose Index values are neither all zero nor the numbers 1
+  to the parameter count, each once.
 ---
 design: PositionalCardinality
 type: algorithm

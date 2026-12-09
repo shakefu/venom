@@ -44,6 +44,7 @@ type paramInfo struct {
 	Required bool
 	Live     bool // type is *venom.Setting[T]; Type is then T
 	Secret   bool
+	Index    int // parameters@ArgumentOrder; zero unless a positional precedes a flag
 }
 
 // argInfo holds extracted metadata for a positional argument.
@@ -54,6 +55,7 @@ type argInfo struct {
 	Cardinality string // "required", "optional", "variadic"
 	Default     string
 	Desc        string
+	Index       int // parameters@ArgumentOrder; zero unless a positional precedes a flag
 }
 
 // Generate is the main entry point. It parses all .go files in dir (excluding
@@ -569,6 +571,11 @@ const (
 // in parameters@ExtractionChecks order and the first failure is returned.
 func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *ast.FuncDecl, info *funcInfo) error {
 	argPos := 0
+	// index counts the non-context parameters in declaration order;
+	// argBeforeFlag records that the legacy order, flags then positionals,
+	// is not the signature's (parameters@ArgumentOrder).
+	index := 0
+	argBeforeFlag := false
 
 	// Fields that take annotations, grouped by the source line they begin on
 	// (parameters@SharedCommentLine).
@@ -617,12 +624,14 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 			case !supportedTypes[typeName]:
 				return fmt.Errorf("gen: %s: parameter %q: unsupported type %q for a flag; %s", info.FullName, name.Name, typeName, flagTypesHint)
 			}
+			index++
 			if isArg {
 				// Route to positional arg.
 				a := argInfo{
 					Name:     name.Name,
 					Type:     typeName,
 					Position: argPos,
+					Index:    index,
 				}
 				argPos++
 
@@ -649,6 +658,10 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 					Name:     name.Name,
 					Type:     typeName,
 					FlagName: paramToFlagName(name.Name),
+					Index:    index,
+				}
+				if len(info.Args) > 0 {
+					argBeforeFlag = true
 				}
 
 				if v, ok := annotations["short"]; ok {
@@ -675,6 +688,16 @@ func (d *discovery) extractFuncParams(fset *token.FileSet, file *ast.File, fn *a
 				}
 				info.Params = append(info.Params, p)
 			}
+		}
+	}
+	if !argBeforeFlag {
+		// Flags then positionals is already the signature order: leave Index
+		// unrecorded so the generated source does not change.
+		for i := range info.Params {
+			info.Params[i].Index = 0
+		}
+		for i := range info.Args {
+			info.Args[i].Index = 0
 		}
 	}
 	return nil
@@ -969,6 +992,9 @@ func writeGenFile(dir string, pkgName string, infos []*funcInfo) error {
 				if p.Secret {
 					b.WriteString(", Secret: true")
 				}
+				if p.Index != 0 {
+					fmt.Fprintf(&b, ", Index: %d", p.Index)
+				}
 				b.WriteString("},\n")
 			}
 			b.WriteString("\t\t},\n")
@@ -991,6 +1017,9 @@ func writeGenFile(dir string, pkgName string, infos []*funcInfo) error {
 				}
 				if a.Desc != "" {
 					fmt.Fprintf(&b, ", Desc: %q", a.Desc)
+				}
+				if a.Index != 0 {
+					fmt.Fprintf(&b, ", Index: %d", a.Index)
 				}
 				b.WriteString("},\n")
 			}

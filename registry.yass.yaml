@@ -11,9 +11,14 @@ INPUT:
 - MUST: accept a non-nil FuncMeta pointer
 - MUST: validate positional metadata before storing it
   CONFORMS: PositionalValidation
+- MUST: accept flag and positional metadata whose Index values are all zero, or are the numbers 1 to the parameter count with each used once
+  SEE: parameters@ArgumentOrder
 ERROR:
 - WHEN: the supplied pointer is nil
   MUST: panic with the nil_metadata message before validating positional metadata or acquiring the registry mutex
+  USES: RegistrationPanics
+- WHEN: positional validation passes and the Index values of the flag and positional metadata are neither all zero nor the numbers 1 to the parameter count with each used once
+  MUST: panic with the bad_index message before acquiring the registry mutex
   USES: RegistrationPanics
 SIDE-EFFECT:
 - MUST: store the supplied metadata pointer in the global registry under FullName
@@ -98,6 +103,9 @@ content:
   variadic_not_slice:
     order: 5
     message: "venom: %s: variadic positional arg %q must have type []string, got %q"
+  bad_index:
+    order: 6
+    message: "venom: %s: parameter Index values must all be zero or number the %d parameters from 1, each once, got %v"
 ---
 design: RuntimeFunctionName
 type: algorithm

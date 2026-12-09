@@ -25,9 +25,39 @@ func Register(meta *FuncMeta) {
 		panic("venom: Register called with a nil *FuncMeta")
 	}
 	validatePositionalArgs(meta)
+	validateIndexes(meta)
 	mu.Lock()
 	defer mu.Unlock()
 	registry[meta.FullName] = meta
+}
+
+// validateIndexes enforces registry@Register's bad_index check: the Index
+// values of a function's flag and positional metadata are either all zero or
+// number its parameters 1 to n, each once (parameters@ArgumentOrder).
+func validateIndexes(meta *FuncMeta) {
+	n := len(meta.Params) + len(meta.PositionalArgs)
+	indexes := make([]int, 0, n)
+	for _, p := range meta.Params {
+		indexes = append(indexes, p.Index)
+	}
+	for _, a := range meta.PositionalArgs {
+		indexes = append(indexes, a.Index)
+	}
+	zero := 0
+	seen := make(map[int]bool, n)
+	for _, i := range indexes {
+		if i == 0 {
+			zero++
+		}
+		seen[i] = true
+	}
+	if zero == n {
+		return
+	}
+	if zero > 0 || len(seen) != n || !seen[1] || !seen[n] {
+		panic(fmt.Sprintf("venom: %s: parameter Index values must all be zero or number the %d parameters from 1, each once, got %v",
+			meta.FullName, n, indexes))
+	}
 }
 
 // validatePositionalArgs enforces the five positional-argument invariants

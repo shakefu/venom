@@ -646,7 +646,7 @@ Positional arguments:
   - **Optional** — `@arg` — may be omitted (falls back to `@default` or zero value)
   - **Variadic** — `@arg` on a `[]string` parameter — collects all remaining arguments
 - Do **not** participate in environment variable, config file or dynamic source resolution
-- Can coexist with flags on the same command
+- Can coexist with flags on the same command, declared before, after or between them
 
 Ordering rules:
 - Required arguments must come before optional ones
@@ -847,6 +847,9 @@ To fix one, assign the app to a local variable of a recognised shape first (`app
 
 **`venom: <func>: variadic positional arg "<name>" must have type []string, got "<type>"`**
 — Variadic positional arguments must be typed `[]string`. Other slice types are not supported.
+
+**`venom: <func>: parameter Index values must all be zero or number the <N> parameters from 1, each once, got [...]`**
+— The registered metadata records a signature order that does not cover every parameter exactly once. `venom generate` never writes this; regenerate `venom_gen.go` instead of editing `Index` by hand.
 
 **`gen: <func>: parameter "<name>": unsupported type "<type>" for a flag; use ...`**
 — `venom generate` stops because the parameter's Go type is not in the supported set (`string`, `int`, `int64`, `float64`, `bool`, `[]string`, `time.Duration`). The same error names `a live parameter` for a `*venom.Setting[T]` whose `T` is outside the set, and `a positional argument` for an `@arg`. Use a supported type and parse inside the function body.

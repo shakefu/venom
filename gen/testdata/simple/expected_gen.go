@@ -31,12 +31,12 @@ func init() {
 		CommandPath: []string{"copy-files"},
 		Description: "copy files to destination",
 		Params: []venom.ParamMeta{
-			{Name: "verbose", Type: "bool", FlagName: "verbose", Short: "v", Desc: "enable verbose output"},
+			{Name: "verbose", Type: "bool", FlagName: "verbose", Short: "v", Desc: "enable verbose output", Index: 4},
 		},
 		PositionalArgs: []venom.PositionalArgMeta{
-			{Name: "src", Type: "string", Position: 0, Cardinality: venom.ArgRequired, Desc: "source path"},
-			{Name: "dst", Type: "string", Position: 1, Cardinality: venom.ArgOptional, Desc: "destination path"},
-			{Name: "extra", Type: "[]string", Position: 2, Cardinality: venom.ArgVariadic, Desc: "additional files"},
+			{Name: "src", Type: "string", Position: 0, Cardinality: venom.ArgRequired, Desc: "source path", Index: 1},
+			{Name: "dst", Type: "string", Position: 1, Cardinality: venom.ArgOptional, Desc: "destination path", Index: 2},
+			{Name: "extra", Type: "[]string", Position: 2, Cardinality: venom.ArgVariadic, Desc: "additional files", Index: 3},
 		},
 	})
 	venom.Register(&venom.FuncMeta{
