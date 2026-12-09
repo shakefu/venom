@@ -16,7 +16,14 @@ const executeErrorChildEnv = "VENOM_TEST_EXECUTE_ERROR"
 
 const executeErrorMessage = "--shutdown-timeout must be positive, got a very long explanation that would not fit on one line of an eighty column terminal"
 
-func executeErrorCmd(ctx context.Context) error { return errors.New(executeErrorMessage) }
+const executeErrorMultiline = "first line stays lowercase\n\tsecond line:  keep  spacing\n\nlast"
+
+func executeErrorCmd(ctx context.Context) error {
+	if os.Getenv(executeErrorChildEnv) == "multiline" {
+		return errors.New(executeErrorMultiline)
+	}
+	return errors.New(executeErrorMessage)
+}
 
 // TestExecutePrintsDispatchErrorOnce checks that an error a command returns
 // reaches standard error once, exactly as the error gives it, and that a
@@ -51,9 +58,21 @@ func TestExecutePrintsDispatchErrorOnce(t *testing.T) {
 		return stderr.String()
 	}
 
+	// linesAbout returns the stderr lines that mention marker in any letter
+	// case, so a recapitalised or repeated copy of the message is counted.
+	linesAbout := func(stderr, marker string) []string {
+		var lines []string
+		for _, line := range strings.Split(stderr, "\n") {
+			if strings.Contains(strings.ToLower(line), marker) {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+
 	got := run("command")
-	if n := strings.Count(got, executeErrorMessage); n != 1 {
-		t.Errorf("stderr carries the message %d times, want once, unchanged:\n%s", n, got)
+	if lines := linesAbout(got, "shutdown-timeout"); len(lines) != 1 || lines[0] != "  "+executeErrorMessage {
+		t.Errorf("stderr lines carrying the message = %q, want the one line %q\n%s", lines, "  "+executeErrorMessage, got)
 	}
 	if !strings.Contains(got, "ERROR") {
 		t.Errorf("stderr lacks fang's error header:\n%s", got)
@@ -62,9 +81,15 @@ func TestExecutePrintsDispatchErrorOnce(t *testing.T) {
 		t.Errorf("stderr carries the usage hint for an error that is not a usage error:\n%s", got)
 	}
 
+	got = run("multiline")
+	want := "  first line stays lowercase\n  \tsecond line:  keep  spacing\n\n  last\n\n"
+	if !strings.HasSuffix(got, want) {
+		t.Errorf("stderr = %q, want it to end with the message lines unpadded: %q", got, want)
+	}
+
 	got = run("usage")
-	if n := strings.Count(got, "unknown flag: --nope"); n != 1 {
-		t.Errorf("stderr carries the usage error %d times, want once:\n%s", n, got)
+	if lines := linesAbout(got, "unknown flag"); len(lines) != 1 || lines[0] != "  unknown flag: --nope" {
+		t.Errorf("stderr lines carrying the usage error = %q, want the one line %q\n%s", lines, "  unknown flag: --nope", got)
 	}
 	if !strings.Contains(got, "--help") || !strings.Contains(got, "for usage.") {
 		t.Errorf("stderr lacks the usage hint:\n%s", got)
