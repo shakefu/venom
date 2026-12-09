@@ -2,6 +2,13 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.10.1 - 2026-12-09
+#### Bug Fixes
+- reject every parameter Index outside 1 to the parameter count - (2ea07fa) - Jacob Alheid, *Claude Fable 5.2*
+- pass positional arguments at their place in the signature - (a2e76d1) - Jacob Alheid, *Claude Fable 5.2*
+
+- - -
+
 ## v0.10.0 - 2026-12-09
 #### Features
 - (**gen**) warn about Execute and Build calls that were not recognised - (4aebada) - Jacob Alheid, *Claude Fable 5.2*
