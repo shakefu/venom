@@ -137,6 +137,14 @@ ERROR:
   MUST: return an error formatted as "unsupported parameter type %q for argument %q" with its type and argument name
 - WHEN: a parameter's type is unsupported
   MUST-NOT: invoke the command function or panic in the reflective call
+- WHEN: the value viper holds for a non-live int, int64, float64, bool or time.Duration flag parameter does not convert by the built-in conversion for its type
+  MUST: 'return an error formatted as "venom: flag %q: %s" with the flag name and the conversion error'
+  USES: settings@BuiltinConversions
+- WHEN: such a value does not convert and the parameter carries the `@secret` annotation
+  MUST: replace the conversion error with the redacted conversion text secret values use
+  SEE: settings@SecretRedaction
+- WHEN: such a value does not convert
+  MUST-NOT: invoke the command function or substitute the type's zero value
 INVARIANT:
 - MUST-NOT: resolve a positional argument from environment, config-file or Source values
 ---
@@ -521,11 +529,14 @@ content: |
   otherwise the viper getter's value is used.
   Command-line flag text is parsed by pflag, which rejects invalid text with a usage
   error instead of substituting zero, and splits and accumulates []string values on
-  commas. Environment and config values are converted by the viper getter, not by the
-  ParameterTypes text conversions: base-prefixed and decimal-truncated integers are
-  accepted, unparseable or out-of-range text becomes zero (a numeric config value is cast
-  without a range check and can wrap), unit-less durations are
-  nanoseconds, and []string text is split on whitespace.
+  commas. Other values (environment, config file, extension Set or SetDefault) of an
+  int, int64, float64, bool or time.Duration parameter are converted from viper's raw
+  value by settings@BuiltinConversions, strictly: text that does not parse, an integer
+  out of range, a non-integral number for an integer, or a duration without a unit is
+  an error, never zero. A value of the parameter's own type, such as a parsed flag,
+  passes through, and empty or blank text (which WithAllowEmptyEnv can make count as set)
+  is the type's zero value. string and []string values are read with the viper getter, so []string
+  text is split on whitespace.
   Extension calls such as Set, SetDefault, added config paths, or replacement hooks can
   change the resulting viper state; use that resulting state rather than hiding it. A
   key set by Set or SetDefault, from a WithViper extension or from an embedder on the

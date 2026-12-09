@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -256,18 +257,22 @@ func makeRunFuncLive(meta *FuncMeta, v *viper.Viper, sourced sourcedValues, live
 				val = sv // parameters@FlagValueResolution: Source below viper's set layers
 			case p.Type == "string":
 				val = v.GetString(key)
-			case p.Type == "int":
-				val = v.GetInt(key)
-			case p.Type == "int64":
-				val = v.GetInt64(key)
-			case p.Type == "float64":
-				val = v.GetFloat64(key)
-			case p.Type == "bool":
-				val = v.GetBool(key)
 			case p.Type == "[]string":
 				val = v.GetStringSlice(key)
-			case p.Type == "time.Duration":
-				val = v.GetDuration(key)
+			case strictParamType(p.Type):
+				// parameters@FlagValueResolution: convert viper's raw value
+				// strictly, as settings do, instead of viper's lenient cast.
+				raw := v.Get(key)
+				if s, ok := raw.(string); ok && strings.TrimSpace(s) == "" {
+					val, _ = zeroForType(p.Type) // empty text, set under AllowEmptyEnv
+					break
+				}
+				conv, err := paramConverter(p.Type)(raw)
+				if err != nil {
+					b := settingBase{secret: p.Secret, typeName: p.Type}
+					return fmt.Errorf("venom: flag %q: %w", p.FlagName, b.redactErr(err))
+				}
+				val = conv
 			default:
 				return fmt.Errorf("unsupported parameter type %q for flag %q", p.Type, p.FlagName)
 			}
@@ -346,6 +351,17 @@ func liveArg(cmd *cobra.Command, p ParamMeta, live liveLookup) (reflect.Value, e
 		return reflect.Value{}, fmt.Errorf("required flag %q not set", p.FlagName)
 	}
 	return reflect.ValueOf(h), nil
+}
+
+// strictParamType reports whether a flag parameter of type typ is converted
+// from viper's raw value by the settings@BuiltinConversions converter rather
+// than a viper getter. See parameters@FlagValueResolution.
+func strictParamType(typ string) bool {
+	switch typ {
+	case "int", "int64", "float64", "bool", "time.Duration":
+		return true
+	}
+	return false
 }
 
 // isZero implements parameters@RequiredFlagPolicy's zero test: val is zero
