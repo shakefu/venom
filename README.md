@@ -138,7 +138,13 @@ Flag values are resolved from multiple sources in priority order:
 5. **Default** — `@default` annotation value
 6. **Zero value** — type default (`0`, `""`, `false`)
 
-The function gets a plain value, read once when the command starts. With a
+The function gets a plain value, read once when the command starts. An
+environment, config-file or extension value of an `int`, `int64`, `float64`,
+`bool` or `time.Duration` parameter converts strictly, as a setting's does:
+`MYAPP_PORT=many`, `0x10`, `port: 1.5` or a duration without a unit fails the
+command with `venom: flag "port": …` instead of reaching the function as
+zero (an empty value counted as set by `WithAllowEmptyEnv` is zero). Strings
+and `[]string` are read as viper reads them. With a
 `Source` attached, a parameter that no flag, environment variable or config
 file sets is looked up under `<app>.<flag>`, the key derivation settings use
 (`WithSourcePrefix` applies; `""` reads the bare flag name). Commands with a
