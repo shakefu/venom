@@ -2,6 +2,19 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.9.1 - 2026-12-09
+#### Bug Fixes
+- reject two functions that map to the same command path - (b0dcf0b) - Jacob Alheid, *Claude Fable 5.2*
+#### Documentation
+- tell settings, parameters, the source and the config command as one story - (bbe1f4f) - Jacob Alheid
+- show a live parameter and the built-in config command in the examples - (1aeb627) - Jacob Alheid
+#### Tests
+- add an Example of a live parameter and a plain parameter reading a Source - (0562985) - Jacob Alheid
+#### Miscellaneous Chores
+- anchor the venom binary ignore and drop observed from spec headers - (d1873c7) - Jacob Alheid, *Claude Fable 5.2*
+
+- - -
+
 ## v0.9.0 - 2026-12-03
 #### Features
 - live command parameters of type *venom.Setting[T] - (3f00343) - Jacob Alheid
