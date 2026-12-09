@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.10.3 - 2026-12-09
+#### Bug Fixes
+- reject an unusable environment or config value for a numeric, bool or duration flag - (670c250) - Jacob Alheid
+
+- - -
+
 ## v0.10.2 - 2026-12-09
 #### Bug Fixes
 - leave multi-line and tabbed error messages unchanged - (265396d) - Jacob Alheid, *Claude Fable 5.2*
