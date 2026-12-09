@@ -109,6 +109,7 @@ Functions become commands. Parameters become flags. Parameters annotated with `@
 
 `venom generate` rejects any other parameter type with an error naming the function, the parameter and the type. A named type is compared as written, so `type Level int` is not `int`.
 Positional arguments (`@arg`) support the same types, with variadic args restricted to `[]string`. A Go variadic parameter `...string` is the same thing as `[]string`, as a flag or as the variadic `@arg`.
+A `@required` `[]string` flag must be set by the flag, the environment or config; when no source supplies it, the command fails with `required flag "<name>" not set`.
 <!-- /AI-GENERATED -->
 
 ## Naming conventions
@@ -672,6 +673,8 @@ func (e *ValidationError) Error() string   { return e.Message }
 func (e *ValidationError) ErrorCode() int  { return 2 }
 ```
 
+The code is found with `errors.As`, so it survives wrapping: `fmt.Errorf("validating config: %w", err)` still exits with 2. When several errors in the chain carry a code, the outermost one wins.
+
 ## Installation
 
 Releases are tagged `vX.Y.Z` (see
@@ -838,6 +841,9 @@ To fix one, assign the app to a local variable of a recognised shape first (`app
 
 **`venom: expected a function, got <type>`**
 — A non-function value was passed to `venom.Execute()`. Every argument must be a function, not a method value or a non-function type.
+
+**`venom: functions <a> and <b> both map to command "<path>"`**
+— Two functions passed to `Execute` or `Build` have the same command path, or one function was passed twice. Each command needs its own path: rename one function, or pass each function once.
 
 **`venom: <func>: positional args "<a>" and "<b>" share position <N>`**
 — Two `@arg` parameters have the same index in the function signature. Each positional argument must occupy a unique position.
