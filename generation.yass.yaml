@@ -213,6 +213,7 @@ content: |
   and emit Short, Default, Desc, Required, Live, and Secret only when nonempty or true,
   in that order after FlagName, so a function with no live or secret parameter
   generates the same source as before those fields existed.
+  Emit Index last in a flag or positional entry, and only when nonzero.
   Use venom.ArgRequired, venom.ArgOptional, and venom.ArgVariadic for cardinality.
   Format the complete source with go/format unless the formatting fallback applies.
 ---

@@ -152,7 +152,8 @@ INPUT:
 - MUST: validate required flags and positional arguments before invoking the function
   CONFORMS: parameters@RequiredValidation
 RETURN:
-- MUST: invoke the function through reflection with context, flag values, and positional values in that order
+- MUST: invoke the function through reflection with context first, then the flag and positional values in the order ArgumentOrder gives
+  USES: parameters@ArgumentOrder
 - WHEN: the cobra command has a nil context
   MUST: supply context.Background as the injected context
 - WHEN: the function returns no values or its last value is nil

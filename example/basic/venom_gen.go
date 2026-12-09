@@ -31,11 +31,11 @@ func init() {
 		CommandPath: []string{"copy-files"},
 		Description: "copy files to a destination",
 		Params: []venom.ParamMeta{
-			{Name: "verbose", Type: "bool", FlagName: "verbose", Short: "v", Desc: "enable verbose output"},
+			{Name: "verbose", Type: "bool", FlagName: "verbose", Short: "v", Desc: "enable verbose output", Index: 3},
 		},
 		PositionalArgs: []venom.PositionalArgMeta{
-			{Name: "src", Type: "string", Position: 0, Cardinality: venom.ArgRequired, Desc: "source file"},
-			{Name: "dst", Type: "string", Position: 1, Cardinality: venom.ArgOptional, Default: ".", Desc: "destination directory"},
+			{Name: "src", Type: "string", Position: 0, Cardinality: venom.ArgRequired, Desc: "source file", Index: 1},
+			{Name: "dst", Type: "string", Position: 1, Cardinality: venom.ArgOptional, Default: ".", Desc: "destination directory", Index: 2},
 		},
 	})
 }

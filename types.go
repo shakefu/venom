@@ -22,6 +22,10 @@ type ParamMeta struct {
 	// Secret redacts the value in warnings, help defaults and, for a live
 	// parameter, settings reports (from @secret).
 	Secret bool
+	// Index is the parameter's 1-based place among the function's non-context
+	// parameters, or zero when the metadata does not record signature order.
+	// See parameters@ArgumentOrder.
+	Index int
 }
 
 // ArgCardinality describes how a positional argument is consumed.
@@ -41,6 +45,10 @@ type PositionalArgMeta struct {
 	Cardinality ArgCardinality // required, optional, or variadic
 	Default     string         // Default value as string (from @default)
 	Desc        string         // Description (from @desc)
+	// Index is the parameter's 1-based place among the function's non-context
+	// parameters, or zero when the metadata does not record signature order.
+	// See parameters@ArgumentOrder.
+	Index int
 }
 
 // FuncMeta describes a registered command function, populated by generated code.

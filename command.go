@@ -230,6 +230,9 @@ func makeRunFuncLive(meta *FuncMeta, v *viper.Viper, sourced sourcedValues, live
 		}
 
 		// Build argument list: first arg is always context.Context.
+		// fnArgs holds the context, then every flag value in Params order,
+		// then every positional value; orderArgs puts them in signature order
+		// before the call.
 		fnArgs := make([]reflect.Value, 0, 1+len(meta.Params)+len(meta.PositionalArgs))
 		fnArgs = append(fnArgs, reflect.ValueOf(ctx))
 
@@ -313,7 +316,7 @@ func makeRunFuncLive(meta *FuncMeta, v *viper.Viper, sourced sourcedValues, live
 			fnArgs = append(fnArgs, reflect.ValueOf(val))
 		}
 
-		results := reflect.ValueOf(meta.Func).Call(fnArgs)
+		results := reflect.ValueOf(meta.Func).Call(orderArgs(meta, fnArgs))
 
 		// The function is expected to return a single error value.
 		if len(results) > 0 {
@@ -406,4 +409,28 @@ func zeroForType(typ string) (val interface{}, ok bool) {
 	default:
 		return nil, false
 	}
+}
+
+// orderArgs implements parameters@ArgumentOrder. args holds the context, then
+// one value per flag parameter in Params order, then one per positional
+// argument in PositionalArgs order. When the metadata records signature
+// order, each value moves to the place its Index gives; otherwise args is
+// returned as it is. Register has already checked the Index values.
+func orderArgs(meta *FuncMeta, args []reflect.Value) []reflect.Value {
+	indexes := make([]int, 0, len(args)-1)
+	for _, p := range meta.Params {
+		indexes = append(indexes, p.Index)
+	}
+	for _, a := range meta.PositionalArgs {
+		indexes = append(indexes, a.Index)
+	}
+	if len(indexes) == 0 || indexes[0] == 0 {
+		return args
+	}
+	ordered := make([]reflect.Value, len(args))
+	ordered[0] = args[0]
+	for i, index := range indexes {
+		ordered[index] = args[i+1]
+	}
+	return ordered
 }
