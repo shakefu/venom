@@ -344,6 +344,9 @@ content: |
   transform and width removed, so the message appears exactly as the error gives it:
   no word is recapitalised, no punctuation is added, and no line is wrapped. The style's
   left margin stays.
+  Render each line of a multi-line message on its own, so no line gains trailing spaces
+  to match a longer one, and write an empty line of the message as an empty line.
+  Leave tab characters in the message as tabs.
   Write an empty line.
   When the message begins with "flag needs an argument:", "unknown flag:",
   "unknown shorthand flag:", "unknown command" or "invalid argument", write fang's hint

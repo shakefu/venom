@@ -112,7 +112,17 @@ var usageErrorPrefixes = []string{
 func renderDispatchError(w io.Writer, styles fang.Styles, err error) {
 	msg := err.Error()
 	fmt.Fprintln(w, styles.ErrorHeader.String())
-	fmt.Fprintln(w, styles.ErrorText.UnsetTransform().UnsetWidth().Render(msg))
+	// Each line is rendered alone: lipgloss pads the lines of one block to
+	// its widest line, which would add trailing spaces to the message. A
+	// negative tab width keeps lipgloss from turning tabs into spaces.
+	text := styles.ErrorText.UnsetTransform().UnsetWidth().TabWidth(-1)
+	for _, line := range strings.Split(msg, "\n") {
+		if line == "" {
+			fmt.Fprintln(w)
+			continue
+		}
+		fmt.Fprintln(w, text.Render(line))
+	}
 	fmt.Fprintln(w)
 	for _, prefix := range usageErrorPrefixes {
 		if strings.HasPrefix(msg, prefix) {
