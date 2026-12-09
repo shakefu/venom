@@ -655,7 +655,7 @@ Ordering rules:
 
 ## Custom exit codes
 
-Command functions return `error`. By default, errors exit with code 1. Implement `ErrorCode() int` for custom exit codes:
+Command functions return `error`. `Execute` prints a returned error to standard error once, under a styled `ERROR` header, with the message exactly as the error gives it. By default, errors exit with code 1. Implement `ErrorCode() int` for custom exit codes:
 
 ```go
 type ValidationError struct {

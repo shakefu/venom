@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,10 +79,49 @@ func New(opts ...Option) *App {
 
 // Execute resolves metadata for the given command functions and runs the CLI.
 // On error it prints to stderr and calls os.Exit(1) (or the ExitCoder code).
+// The error is printed once: a preparation error as a plain line, and an
+// error from dispatch by renderDispatchError alone (runtime@App.Execute).
 func (a *App) Execute(fns ...interface{}) {
 	if err := a.run(context.Background(), fns); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		var dispatched dispatchError
+		if !errors.As(err, &dispatched) {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(errorExitCode(err))
+	}
+}
+
+// dispatchError marks an error fang's dispatch returned, which the error
+// handler has already printed.
+type dispatchError struct{ error }
+
+func (e dispatchError) Unwrap() error { return e.error }
+
+// usageErrorPrefixes are the message prefixes fang treats as usage errors.
+var usageErrorPrefixes = []string{
+	"flag needs an argument:",
+	"unknown flag:",
+	"unknown shorthand flag:",
+	"unknown command",
+	"invalid argument",
+}
+
+// renderDispatchError is the fang error handler Execute installs. It keeps
+// fang's styled block but writes the message exactly as the error gives it,
+// implementing runtime@DispatchErrorRendering.
+func renderDispatchError(w io.Writer, styles fang.Styles, err error) {
+	msg := err.Error()
+	fmt.Fprintln(w, styles.ErrorHeader.String())
+	fmt.Fprintln(w, styles.ErrorText.UnsetTransform().UnsetWidth().Render(msg))
+	fmt.Fprintln(w)
+	for _, prefix := range usageErrorPrefixes {
+		if strings.HasPrefix(msg, prefix) {
+			fmt.Fprintln(w, styles.ErrorText.UnsetWidth().Render("Try")+
+				styles.Program.Flag.Render(" --help ")+
+				styles.ErrorText.UnsetWidth().UnsetMargins().UnsetTransform().Render("for usage."))
+			fmt.Fprintln(w)
+			return
+		}
 	}
 }
 
@@ -131,8 +171,11 @@ func (a *App) run(ctx context.Context, fns []interface{}) error {
 		return err
 	}
 
-	fangOpts := []fang.Option{fang.WithVersion(version)}
-	return fang.Execute(ctx, root, fangOpts...)
+	fangOpts := []fang.Option{fang.WithVersion(version), fang.WithErrorHandler(renderDispatchError)}
+	if err := fang.Execute(ctx, root, fangOpts...); err != nil {
+		return dispatchError{err}
+	}
+	return nil
 }
 
 // prepare runs the App preparation pipeline shared by Execute and Build:
