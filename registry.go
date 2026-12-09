@@ -44,17 +44,21 @@ func validateIndexes(meta *FuncMeta) {
 		indexes = append(indexes, a.Index)
 	}
 	zero := 0
+	valid := true
 	seen := make(map[int]bool, n)
 	for _, i := range indexes {
 		if i == 0 {
 			zero++
+		}
+		if i < 1 || i > n || seen[i] {
+			valid = false
 		}
 		seen[i] = true
 	}
 	if zero == n {
 		return
 	}
-	if zero > 0 || len(seen) != n || !seen[1] || !seen[n] {
+	if !valid {
 		panic(fmt.Sprintf("venom: %s: parameter Index values must all be zero or number the %d parameters from 1, each once, got %v",
 			meta.FullName, n, indexes))
 	}
