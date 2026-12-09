@@ -2,6 +2,13 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.10.2 - 2026-12-09
+#### Bug Fixes
+- leave multi-line and tabbed error messages unchanged - (265396d) - Jacob Alheid, *Claude Fable 5.2*
+- print a command's error to stderr once, unchanged - (4480023) - Jacob Alheid, *Claude Fable 5.2*
+
+- - -
+
 ## v0.10.1 - 2026-12-09
 #### Bug Fixes
 - reject every parameter Index outside 1 to the parameter count - (2ea07fa) - Jacob Alheid, *Claude Fable 5.2*
