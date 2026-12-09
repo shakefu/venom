@@ -107,6 +107,8 @@ func TestRegisterIndexValidation(t *testing.T) {
 		{"duplicate", 1, 1, 2, true},
 		{"gap", 1, 2, 4, true},
 		{"negative", -1, 1, 2, true},
+		{"negative beside the first and last", -1, 1, 3, true},
+		{"above the count", 1, 2, 5, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
