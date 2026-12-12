@@ -742,9 +742,9 @@ func TestConfigCommandTextCells(t *testing.T) {
 		t.Fatalf("list wrote %d table lines, want 3:\n%s", len(rows), out)
 	}
 	wantRows := []string{
-		"KEY   VALUE          FROM     ENV         DESCRIPTION",
-		`note  "a\tb\nc"      env      MYAPP_NOTE  "free\ttext"`,
-		`zone  "\x1b[31mred"  default  MYAPP_ZONE  plain`,
+		"KEY   VALUE          FROM     ENV         COMMAND  DESCRIPTION",
+		`note  "a\tb\nc"      env      MYAPP_NOTE           "free\ttext"`,
+		`zone  "\x1b[31mred"  default  MYAPP_ZONE           plain`,
 	}
 	if !reflect.DeepEqual(rows, wantRows) {
 		t.Errorf("list table:\n%s\nwant:\n%s", strings.Join(rows, "\n"), strings.Join(wantRows, "\n"))
