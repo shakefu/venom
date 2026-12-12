@@ -314,10 +314,10 @@ func TestConfigParameterResolution46InvalidViperText(t *testing.T) {
 			for _, line := range strings.Split(out.String(), "\n") {
 				fields := strings.Fields(line)
 				if tc.name == "get" {
-					if reflect.DeepEqual(fields, []string{"Value:", raw}) {
+					if reflect.DeepEqual(fields, []string{"Value", raw}) {
 						foundValue = true
 					}
-					if reflect.DeepEqual(fields, []string{"From:", "viper"}) {
+					if reflect.DeepEqual(fields, []string{"From", "viper"}) {
 						foundLayer = true
 					}
 				} else if len(fields) >= 3 && fields[0] == "count" {
