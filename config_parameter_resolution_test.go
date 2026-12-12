@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -541,5 +542,25 @@ func TestConfigParameterResolution46ReadsCurrentViperAndEnvironment(t *testing.T
 	}
 	if resolution46Got[1] != 71 {
 		t.Errorf("later dispatch count = %v, want current override 71", resolution46Got[1])
+	}
+}
+
+// yass: settings@ConfigCommand::SIDE-EFFECT[3]#d7b94bd8
+func TestConfigParameterResolution46PreservesViperNestedConfig(t *testing.T) {
+	root, v := resolution46Build(t, nil, writeConfig(t, "text:\n  code: eu\ncount: 30\n")...)
+	keysBefore := v.AllKeys()
+	sort.Strings(keysBefore)
+	settingsBefore := v.AllSettings()
+
+	_ = resolution46Report(t, root, "config", "get", "text")
+	_ = resolution46Report(t, root, "config", "list")
+
+	keysAfter := v.AllKeys()
+	sort.Strings(keysAfter)
+	if !reflect.DeepEqual(keysAfter, keysBefore) {
+		t.Errorf("viper AllKeys changed: %v -> %v", keysBefore, keysAfter)
+	}
+	if settingsAfter := v.AllSettings(); !reflect.DeepEqual(settingsAfter, settingsBefore) {
+		t.Errorf("viper AllSettings changed: %#v -> %#v", settingsBefore, settingsAfter)
 	}
 }

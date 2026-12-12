@@ -708,6 +708,20 @@ func containsKey(keys []string, k string) bool {
 	return i < len(keys) && keys[i] == k
 }
 
+// viperAutoEnvValue returns the environment value viper's AutomaticEnv reads
+// for key, replacing "-" with "_" and honouring the AllowEmptyEnv policy.
+func viperAutoEnvValue(prefix, key string, allowEmpty bool) (string, bool) {
+	r := strings.NewReplacer("-", "_")
+	auto := strings.ToUpper(key)
+	if prefix != "" {
+		auto = strings.ToUpper(prefix + "_" + key)
+	}
+	if val, ok := os.LookupEnv(r.Replace(auto)); ok && (val != "" || allowEmpty) {
+		return val, true
+	}
+	return "", false
+}
+
 // viperEnvValue returns the environment value viper reads for key, in
 // viper's lookup order: the AutomaticEnv name (prefix and key upper-cased),
 // then the bound name envName, each with "-" replaced by "_" as setupViper's
@@ -715,15 +729,12 @@ func containsKey(keys []string, k string) bool {
 // attribute a value to the environment even when the two names differ, as
 // they do for a lower-case WithEnvPrefix.
 func viperEnvValue(prefix, envName, key string, allowEmpty bool) (string, bool) {
-	r := strings.NewReplacer("-", "_")
-	auto := strings.ToUpper(key)
-	if prefix != "" {
-		auto = strings.ToUpper(prefix + "_" + key)
+	if val, ok := viperAutoEnvValue(prefix, key, allowEmpty); ok {
+		return val, true
 	}
-	for _, name := range []string{r.Replace(auto), r.Replace(envName)} {
-		if val, ok := os.LookupEnv(name); ok && (val != "" || allowEmpty) {
-			return val, true
-		}
+	r := strings.NewReplacer("-", "_")
+	if val, ok := os.LookupEnv(r.Replace(envName)); ok && (val != "" || allowEmpty) {
+		return val, true
 	}
 	return "", false
 }
