@@ -199,7 +199,7 @@ three ways to declare a value and one way to show them:
 | A value one command reads when it starts: flag, env, config file, source, `@default` | a plain parameter, `port int, // @default 8080` |
 | A value a running command follows as the source changes, with a flag that pins it | a [live parameter](#live-parameters), `workers *venom.Setting[int], // @default 16` |
 | A value with no flag, read anywhere: library code, several commands, a host with no command; or one that needs `Parse`, `Validate`, a `Namespace` or its own `SourceKey` | `venom.NewSetting` (below) |
-| To show users every setting, its value and where it came from, and to check a value | the built-in [config command](#the-config-command), `WithConfigCommand` |
+| To show users every setting and plain flag parameter, its value and where it came from, and to check a setting value | the built-in [config command](#the-config-command), `WithConfigCommand` |
 
 ```go
 var workerMemory = venom.NewSetting("worker.memory", venom.SettingSpec[int64]{
@@ -323,10 +323,11 @@ app := venom.New(
 )
 ```
 
-Venom calls `Lookup` in four places only: when the registry loads, when the
+Venom calls `Lookup` in five places only: when the registry loads, when the
 source reports a change, when a setting is declared on a registry that has
-already loaded, and once per dispatch for the executing command's plain
-parameters (see [Configuration resolution](#configuration-resolution)). For
+already loaded, once per dispatch for the executing command's plain
+parameters (see [Configuration resolution](#configuration-resolution)), and
+when the built-in config command reports plain parameters. For
 settings and live parameters it parses, validates and stores the result
 atomically, so `Get` never touches the source. When the source drops a key,
 the setting falls back to its default. A source value that fails `Parse` or
@@ -391,7 +392,8 @@ One value is read under a different name in each layer. For key
 
 | Where | Setting | Setting with `Namespace: "foo"` | Live parameter | Plain parameter |
 |---|---|---|---|---|
-| Setting key (`Key()`, `Check`, `List`, the config command) | `worker.memory` | `foo.worker.memory` | `worker-memory` | none: not a setting |
+| Setting key (`Key()`, `Check`, `List`, `config check`) | `worker.memory` | `foo.worker.memory` | `worker-memory` | none: not a setting |
+| Key in `config`, `config list` and `config get` | `worker.memory` | `foo.worker.memory` | `worker-memory` | `worker-memory` |
 | Command-line flag | none: settings declared in code have no flag | none | `--worker-memory` | `--worker-memory` |
 | Environment variable | `MYAPP_WORKER_MEMORY` | `FOO_WORKER_MEMORY`, under every app and prefix | `MYAPP_WORKER_MEMORY` | `MYAPP_WORKER_MEMORY` |
 | Config-file key | `worker.memory` (`worker:` / `  memory: 1GiB`) | `foo.worker.memory` (`foo:` / `  worker:` / `    memory: 1GiB`) | `worker-memory` | `worker-memory` |
@@ -458,8 +460,10 @@ provide:
   never waits on the store: venom calls it during a load, inside change
   notifications and when a setting is declared on a loaded registry, all
   while holding its registry lock, and, without that lock, from the root
-  `PersistentPreRunE` when a command starts. `ok == false` means the key is absent from the source's local
-  cache, and venom treats that like a removed key: the setting goes back to
+  `PersistentPreRunE` when a command starts and from the built-in config
+  command when it reports plain parameters. `ok == false` means the key is
+  absent from the source's local cache, and venom treats that like a removed
+  key: the setting goes back to
   its default. So keep last known values in the cache through an outage
   rather than clearing them.
 - **Change notification through `OnChange`.** After the cache changes,
@@ -563,8 +567,10 @@ see the real value.
 
 The `@secret` parameter annotation does the same for a live parameter. On a
 plain parameter it redacts the value in the rejected-source-value warning and
-replaces the conversion error with `invalid value for T (redacted)`. On
-either, `--help` shows a nonempty `@default` as `****`. The function always
+replaces the conversion error with `invalid value for T (redacted)`. It also
+redacts the plain parameter's default and current value in the config command,
+leaving empty or zero values visible. On either, `--help` shows a nonempty
+`@default` as `****`. The function always
 receives the real value.
 
 ### The config command
