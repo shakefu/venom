@@ -185,7 +185,9 @@ ERROR:
 INVARIANT:
 - WHEN: the App has no Source
   MUST-NOT: change how any parameter resolves
-- MUST-NOT: call Lookup for any command but the executing one, so parameters of other commands are never looked up
+- WHEN: the root PersistentPreRunE resolves parameters for a dispatch
+  MUST-NOT: call Lookup for a parameter of any command but the executing one
+  SEE: settings@ConfigCommand
 - MUST-NOT: call Lookup when cobra handles --help or --version, or for the help, completion, __complete, __completeNoDesc and man commands
 - MUST-NOT: call Lookup for a positional argument
 - MUST-NOT: call Lookup for a live parameter or write a viper default for it, because the settings registry resolves it
