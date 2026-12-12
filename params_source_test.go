@@ -576,9 +576,9 @@ func TestParamSourceNotForMan(t *testing.T) {
 // parameters are looked up, and resolution neither subscribes to nor
 // loads the source.
 //
-// yass: parameters@ParameterSource::INVARIANT[2]#ec6d0a9a
+// yass: parameters@ParameterSource::INVARIANT[2]#aadd6b57
 // yass: parameters@ParameterSource::INVARIANT[6]#d60ad77c
-// yass: settings@Source::INVARIANT[4]#f0acc1cb
+// yass: settings@Source::INVARIANT[4]#23472bde
 func TestParamSourceExecutingCommandOnly(t *testing.T) {
 	src := newRecSource(map[string]any{"myapp.workers": 9, "myapp.port": 9090})
 	root, _, err := psApp(t, WithSource(src)).Build(psServe, psOther, psNeed)
