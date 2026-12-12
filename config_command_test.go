@@ -71,7 +71,7 @@ func runConfig(t *testing.T, o []Option, args ...string) (string, error) {
 // yass: settings@ConfigCommand::INPUT[3]#d50340a7
 // yass: settings@ConfigCommand::INPUT[7]#2df568a1
 // yass: settings@ConfigCommand::INVARIANT[1]#81f2311a
-// yass: root@Venom::RETURN[19]#8834ec0e
+// yass: root@Venom::RETURN[19]#3db97208
 func TestConfigCommandOptIn(t *testing.T) {
 	reg := NewSettings()
 	root, _, err := New(WithName("myapp"), WithConfigPaths(t.TempDir()), WithSettings(reg)).Build()
@@ -175,7 +175,6 @@ func TestConfigCommandCollision(t *testing.T) {
 // yass: settings@ConfigCommand::RETURN[5]#e0e6db65
 // yass: settings@ConfigCommand::RETURN[7]#80bdf3e6
 // yass: settings@ConfigCommand::RETURN[8]#aea65c84
-// yass: settings@ConfigCommand::RETURN[10]#81fbc516
 // yass: settings@ConfigCommand::INVARIANT[3]#098af8a6
 func TestConfigCommandListText(t *testing.T) {
 	_, _, cfgFile, o := configTestApp(t)
@@ -189,13 +188,13 @@ func TestConfigCommandListText(t *testing.T) {
 	want := "Config file: " + cfgFile + "\n" +
 		"Search paths: " + dir + " (config name .myapp)\n" +
 		"\n" +
-		"KEY             VALUE  FROM     ENV                   DESCRIPTION\n" +
-		"note            \"\"     default  MYAPP_NOTE            free text\n" +
-		"poll.interval   10s    default  MYAPP_POLL_INTERVAL   how often to poll\n" +
-		"role            host   default  MYAPP_ROLE            process role\n" +
-		"store.password  ****   env      MYAPP_STORE_PASSWORD  store password\n" +
-		"worker.max      16     config   MYAPP_WORKER_MAX      how many workers may run at once\n" +
-		"worker.memory   1GiB   source   MYAPP_WORKER_MEMORY   memory limit of one worker\n"
+		"KEY             VALUE  FROM     ENV                   COMMAND  DESCRIPTION\n" +
+		"note            \"\"     default  MYAPP_NOTE                     free text\n" +
+		"poll.interval   10s    default  MYAPP_POLL_INTERVAL            how often to poll\n" +
+		"role            host   default  MYAPP_ROLE                     process role\n" +
+		"store.password  ****   env      MYAPP_STORE_PASSWORD           store password\n" +
+		"worker.max      16     config   MYAPP_WORKER_MAX               how many workers may run at once\n" +
+		"worker.memory   1GiB   source   MYAPP_WORKER_MEMORY            memory limit of one worker\n"
 	if out != want {
 		t.Errorf("config list:\n%s\nwant:\n%s", out, want)
 	}
@@ -311,7 +310,7 @@ func TestConfigCommandListJSON(t *testing.T) {
 // yass: settings@ConfigCommand::RETURN[1]#5657a40f
 // yass: settings@ConfigCommand::RETURN[2]#b87354bc
 // yass: settings@ConfigCommand::RETURN[6]#ef2e7c93
-// yass: settings@ConfigCommand::ERROR[4]#8b1c8165
+// yass: settings@ConfigCommand::ERROR[4]#1ea2f98e
 func TestConfigCommandGet(t *testing.T) {
 	_, _, cfgFile, o := configTestApp(t, WithSourcePrefix("svc"))
 	want := "Config file: " + cfgFile + "\n" +
@@ -363,7 +362,7 @@ func TestConfigCommandGet(t *testing.T) {
 //
 // yass: settings@ConfigCommand::INPUT[6]#0ccab515
 // yass: settings@ConfigCommand::RETURN[11]#f1c727d2
-// yass: settings@ConfigCommand::ERROR[4]#8b1c8165
+// yass: settings@ConfigCommand::ERROR[10]#1546bb4c
 // yass: settings@ConfigCommand::ERROR[5]#ebaa026e
 // yass: settings@ConfigCommand::ERROR[6]#f2705536
 func TestConfigCommandCheck(t *testing.T) {
@@ -784,7 +783,7 @@ func TestConfigCommandTextCells(t *testing.T) {
 // from before the failed load.
 //
 // yass: settings@ConfigCommand::INPUT[6]#0ccab515
-// yass: settings@ConfigCommand::ERROR[4]#8b1c8165
+// yass: settings@ConfigCommand::ERROR[10]#1546bb4c
 // yass: settings@ConfigCommand::ERROR[6]#f2705536
 func TestConfigCommandCheckAfterFailedLoad(t *testing.T) {
 	reg := NewSettings()
