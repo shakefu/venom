@@ -533,15 +533,22 @@ func (cc *configCmd) parameterInfos(key string, filter bool) []configParameterIn
 }
 
 // parameterValue implements settings@ConfigParameterResolution without keeping
-// Source values, logging rejected values, or changing dispatch resolution state.
+// Source values, logging rejected values, or mutating the shared viper instance.
 func (cc *configCmd) parameterValue(p ParamMeta, in SettingInfo) (any, Layer) {
-	_ = cc.v.BindEnv(in.ConfigKey, in.Env)
+	prefix := envPrefixFor(&cc.cfg)
+	envVal, hasEnv := viperEnvValue(prefix, in.Env, in.ConfigKey, cc.cfg.settings.allowEmptyEnv)
 	if cc.v.IsSet(in.ConfigKey) {
 		raw := cc.v.Get(in.ConfigKey)
+		inCfg := cc.v.InConfig(in.ConfigKey)
+		if hasEnv && raw != any(envVal) && inCfg {
+			if _, hasAuto := viperAutoEnvValue(prefix, in.ConfigKey, cc.cfg.settings.allowEmptyEnv); !hasAuto {
+				return convertParameterEnvValue(p.Type, envVal), LayerEnv
+			}
+		}
 		layer := LayerViper
-		if env, ok := viperEnvValue(envPrefixFor(&cc.cfg), in.Env, in.ConfigKey, cc.cfg.settings.allowEmptyEnv); ok && raw == any(env) {
+		if hasEnv && raw == any(envVal) {
 			layer = LayerEnv
-		} else if cc.v.InConfig(in.ConfigKey) {
+		} else if inCfg {
 			layer = LayerConfig
 		}
 		switch p.Type {
@@ -560,6 +567,9 @@ func (cc *configCmd) parameterValue(p ParamMeta, in SettingInfo) (any, Layer) {
 			return raw, layer // keep a malformed value visible for diagnosis
 		}
 	}
+	if hasEnv {
+		return convertParameterEnvValue(p.Type, envVal), LayerEnv
+	}
 	if src := cc.cfg.settings.source; src != nil {
 		if raw, ok := src.Lookup(in.SourceKey); ok {
 			if value, err := paramConverter(p.Type)(raw); err == nil {
@@ -568,6 +578,24 @@ func (cc *configCmd) parameterValue(p ParamMeta, in SettingInfo) (any, Layer) {
 		}
 	}
 	return in.Default, LayerDefault
+}
+
+func convertParameterEnvValue(typeName, envVal string) any {
+	switch typeName {
+	case "string":
+		return envVal
+	case "[]string":
+		return strings.Fields(envVal)
+	default:
+		if strings.TrimSpace(envVal) == "" {
+			zero, _ := zeroForType(typeName)
+			return zero
+		}
+		if value, err := paramConverter(typeName)(envVal); err == nil {
+			return value
+		}
+		return envVal // keep a malformed value visible for diagnosis
+	}
 }
 
 func (cc *configCmd) getParameters(w io.Writer, key string, asJSON bool) error {
