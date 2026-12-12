@@ -2,6 +2,21 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.11.0 - 2026-12-12
+#### Features
+- (**config**) report command parameters and value origins - (88bddbb) - Jacob Alheid
+#### Bug Fixes
+- (**config**) avoid binding env vars on shared viper during reports - (38cfa04) - Jacob Alheid
+#### Documentation
+- (**config**) align parameter reporting guidance - (aa407c4) - Jacob Alheid
+- (**spec**) list plain command parameters in the config command - (c260692) - Jacob Alheid
+- document wrapped exit codes, duplicate command paths and required lists - (7a017eb) - Jacob Alheid, *Claude Fable 5.2*
+#### Tests
+- (**config**) align text output assertions with ConfigTextOutput - (0eea43b) - Jacob Alheid
+- (**config**) cover plain parameter reports and value origins - (d6ef336) - Jacob Alheid
+
+- - -
+
 ## v0.10.3 - 2026-12-09
 #### Bug Fixes
 - reject an unusable environment or config value for a numeric, bool or duration flag - (670c250) - Jacob Alheid
