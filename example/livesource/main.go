@@ -15,13 +15,15 @@
 //     --batch pins the value: the source cannot change it.
 //
 // WithConfigCommand adds venom's built-in config command, which lists every
-// setting, live parameters included, with its value and the layer it came
-// from. Plain parameters such as region are not listed (shakefu/venom#46).
+// setting, live parameters included, and every plain flag parameter with its
+// value and the layer it came from. Plain parameters such as region also show
+// their declaring command in the COMMAND column.
 //
 //	go run . watch
 //	go run . serve
 //	go run . serve --batch 5              # the flag pins batch against the source
 //	go run . config
+//	go run . config get region            # the plain parameter and its command
 //	go run . config get batch             # every name batch has in each layer
 //	LIVESOURCE_WORKERS=3 go run . watch   # the environment pins workers: the source cannot change it
 //	LIVESOURCE_MODE=normal go run . config # mode now comes from env, not the source

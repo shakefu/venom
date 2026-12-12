@@ -577,29 +577,55 @@ $ myapp config               # or: myapp config list
 Config file: /home/me/.myapp.yaml
 Search paths: ., $HOME (config name .myapp)
 
-KEY            VALUE       FROM    ENV                  DESCRIPTION
-store.secret   ****        env     MYAPP_STORE_SECRET   store password
-worker.memory  1073741824  source  MYAPP_WORKER_MEMORY  memory limit per worker, e.g. 512MiB
-workers        4           source  MYAPP_WORKERS        how many workers may run at once
+KEY            VALUE       FROM    ENV                  COMMAND  DESCRIPTION
+region         eu          source  MYAPP_REGION         serve    region to serve
+store.secret   ****        env     MYAPP_STORE_SECRET            store password
+worker.memory  1073741824  source  MYAPP_WORKER_MEMORY           memory limit per worker, e.g. 512MiB
+workers        4           source  MYAPP_WORKERS                 how many workers may run at once
 $ myapp config get worker.memory    # every name: env, config key, source key
+$ myapp config get region           # every command declaring this parameter
+$ myapp config list --json
 $ myapp config check role bogus     # Settings.Check; exits 1 with the error
 ```
 
-It lists every setting: those declared with `NewSetting` and every command's
-live parameters (`workers` above). Plain command parameters are not listed yet
-([shakefu/venom#46](https://github.com/shakefu/venom/issues/46)).
+It lists every setting, including live parameters (`workers` above), and every
+plain flag parameter of the functions passed to `Execute` or `Build`.
+`COMMAND` identifies the declaring command for plain parameters and is empty
+for settings. Positional arguments are excluded. Rows are sorted by key, then
+command; a shared parameter key has one row per declaring command.
 
-Each subcommand takes `--json`. `KEY` may be a setting key or a source key.
+For `config get KEY`, lookup tries a full setting key, then a setting source
+key, then a plain parameter key, then a plain parameter source key. A setting
+match reports one setting; a parameter match reports every matching parameter,
+ordered by command, including its command, names, type, description, default,
+value, layer and secret status. `config check KEY VALUE` accepts settings only.
+
+Bare `config` and each subcommand accept `--json`. A JSON list has `settings`
+and `parameters` arrays (including an empty `parameters` array when there are
+none); get has either a `setting` object or a `parameters` array. Parameter
+objects include `command` alongside their names, type, description, default,
+value, layer and secret status.
+
+Plain parameter values are read when the report runs, as if their commands
+were dispatched with no command-line flags: viper's environment, config or
+extension value, then a valid source value, then the annotation default.
+`FROM` is `env`, `config`, `viper`, `source` or `default`; a viper override
+of a key also present in the config file is labelled `config`. Invalid viper
+values are shown unconverted so they can be diagnosed; invalid source values
+are silently skipped. Reporting only reads the source's local cache and
+does not change later dispatches.
+
 Values print as the declared type formats them (`worker.memory` above is an
 `int64`). In text, a cell holding a tab, newline or other control character is
-printed Go-quoted (`"a\tb"`) so each setting stays on one line; `--json` keeps
+printed Go-quoted (`"a\tb"`) so each row stays on one line; `--json` keeps
 the raw value. `Search paths` lists what venom configured (`WithConfigPaths`
 and `WithConfigName`, or their defaults); a directory an extension adds to
 viper directly is not listed, though `Config file` names the file viper
-actually read. Secrets are redacted as in `List`. The command never writes the
-config file or the source, and it runs even when a bad environment or
-config-file value blocks other commands: it then prints `Load error: …` above
-the values the registry holds (the defaults, if no load has succeeded). The
+actually read. Secret defaults and values, including `@secret` parameters,
+are redacted as in `List`. The command never writes the config file or the
+source, and it runs even when a bad environment or config-file value blocks
+other commands: it then prints `Load error: …` above the values the registry
+holds (the defaults, if no load has succeeded). The
 name is trimmed and must be one command word; a name that equals another
 top-level command's name or alias, or `help`, `completion` or `man`, fails
 `Execute`/`Build`. To extend it, for example with a `set` that writes to your

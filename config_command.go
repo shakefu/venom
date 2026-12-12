@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -27,9 +28,10 @@ const configCommandAnnotation = "venom.config-command"
 // single command word (no white space or control characters, no leading
 // hyphen), or preparation fails.
 //
-// The command lists every setting with its value and the layer that supplied
-// it (bare config and config list), shows one setting with all of its names
-// (config get KEY), and checks a candidate value without applying it (config
+// The command lists settings and plain command parameters with their values
+// and supplying layers (bare config and config list), shows a setting or
+// matching parameters with all of their names (config get KEY), and checks a
+// candidate setting value without applying it (config
 // check KEY VALUE). Each takes --json. It is exempt from a deferred settings
 // load error, so it works while a bad value is being debugged.
 //
@@ -101,7 +103,7 @@ func claimsName(root, except *cobra.Command, name string) bool {
 
 // addConfigCommand adds the built-in config command to root when the App
 // asked for one, returning it (nil when not asked for).
-func addConfigCommand(cfg *appConfig, root *cobra.Command, v *viper.Viper) (*cobra.Command, error) {
+func addConfigCommand(cfg *appConfig, root *cobra.Command, v *viper.Viper, metas []*FuncMeta) (*cobra.Command, error) {
 	if cfg.settings.configCommand == "" {
 		return nil, nil
 	}
@@ -112,7 +114,7 @@ func addConfigCommand(cfg *appConfig, root *cobra.Command, v *viper.Viper) (*cob
 	if deferredLoadExempt[name] || claimsName(root, nil, name) {
 		return nil, configCollision(name)
 	}
-	cc := &configCmd{cfg: *cfg, v: v}
+	cc := &configCmd{cfg: *cfg, v: v, metas: metas}
 	cmd := cc.command(name)
 	root.AddCommand(cmd)
 	return cmd, nil
@@ -144,15 +146,16 @@ func inCommand(cmd, target *cobra.Command) bool {
 }
 
 type configCmd struct {
-	cfg appConfig
-	v   *viper.Viper
+	cfg   appConfig
+	v     *viper.Viper
+	metas []*FuncMeta
 }
 
 func (cc *configCmd) command(name string) *cobra.Command {
 	var listJSON bool
 	root := &cobra.Command{
 		Use:         name,
-		Short:       "show every setting, its value and where it came from",
+		Short:       "show settings and parameters, their values and where they came from",
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{configCommandAnnotation: "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -165,7 +168,7 @@ func (cc *configCmd) command(name string) *cobra.Command {
 	var subJSON bool
 	list := &cobra.Command{
 		Use:   "list",
-		Short: "list every setting, its value and where it came from",
+		Short: "list settings and parameters, their values and where they came from",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true // a runtime error is not a usage error
@@ -177,7 +180,7 @@ func (cc *configCmd) command(name string) *cobra.Command {
 	var getJSON bool
 	get := &cobra.Command{
 		Use:   "get KEY",
-		Short: "show one setting with its name in every layer",
+		Short: "show a setting or matching parameters with their names in every layer",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true // a runtime error is not a usage error
@@ -323,6 +326,7 @@ func toConfigSetting(in SettingInfo) configSetting {
 func (cc *configCmd) list(w io.Writer, asJSON bool) error {
 	h := cc.header()
 	infos := cc.infos()
+	params := cc.parameterInfos("", false)
 	if asJSON {
 		settings := make([]configSetting, 0, len(infos))
 		for _, in := range infos {
@@ -330,14 +334,21 @@ func (cc *configCmd) list(w io.Writer, asJSON bool) error {
 		}
 		return writeJSON(w, struct {
 			configHeader
-			Settings []configSetting `json:"settings"`
-		}{h, settings})
+			Settings   []configSetting   `json:"settings"`
+			Parameters []configParameter `json:"parameters"`
+		}{h, settings, configParameters(params)})
 	}
 	h.writeText(w)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "KEY\tVALUE\tFROM\tENV\tDESCRIPTION")
+	fmt.Fprintln(tw, "KEY\tVALUE\tFROM\tENV\tCOMMAND\tDESCRIPTION")
+	rows := make([]configParameterInfo, 0, len(infos)+len(params))
 	for _, in := range infos {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", textCell(in.Key), textValue(in.Value), textCell(string(in.Layer)), textCell(in.Env), textCell(in.Desc))
+		rows = append(rows, configParameterInfo{SettingInfo: in})
+	}
+	rows = append(rows, params...)
+	sortParameterInfos(rows)
+	for _, in := range rows {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", textCell(in.Key), textValue(in.Value), textCell(string(in.Layer)), textCell(in.Env), textCell(in.Command), textCell(in.Desc))
 	}
 	return tw.Flush()
 }
@@ -345,7 +356,7 @@ func (cc *configCmd) list(w io.Writer, asJSON bool) error {
 func (cc *configCmd) get(w io.Writer, key string, asJSON bool) error {
 	in, ok := lookupInfo(cc.infos(), key)
 	if !ok {
-		return fmt.Errorf("%w %q", ErrUnknownSetting, key)
+		return cc.getParameters(w, key, asJSON)
 	}
 	h := cc.header()
 	if asJSON {
@@ -444,4 +455,157 @@ func jsonValue(v any) any {
 		return fmt.Sprint(v)
 	}
 	return v
+}
+
+// configParameterInfo keeps typed values until the output format is selected.
+// Command comes from registered metadata, independently of cobra extensions.
+type configParameterInfo struct {
+	SettingInfo
+	Command string
+}
+
+type configParameter struct {
+	configSetting
+	Command string `json:"command"`
+}
+
+func configParameters(infos []configParameterInfo) []configParameter {
+	rows := make([]configParameter, 0, len(infos))
+	for _, in := range infos {
+		rows = append(rows, configParameter{configSetting: toConfigSetting(in.SettingInfo), Command: in.Command})
+	}
+	return rows
+}
+
+func sortParameterInfos(infos []configParameterInfo) {
+	sort.SliceStable(infos, func(i, j int) bool {
+		if infos[i].Key != infos[j].Key {
+			return infos[i].Key < infos[j].Key
+		}
+		return infos[i].Command < infos[j].Command
+	})
+}
+
+// parameterInfos implements settings@ConfigParameterFields and resolves only
+// the selected parameters. Full parameter keys take precedence over source keys.
+func (cc *configCmd) parameterInfos(key string, filter bool) []configParameterInfo {
+	matchKey := false
+	if filter {
+		for _, meta := range cc.metas {
+			for _, p := range meta.Params {
+				if !p.Live && paramConverter(p.Type) != nil && p.FlagName == key {
+					matchKey = true
+				}
+			}
+		}
+	}
+	infos := make([]configParameterInfo, 0)
+	prefix := envPrefixFor(&cc.cfg)
+	for _, meta := range cc.metas {
+		for _, p := range meta.Params {
+			if p.Live || paramConverter(p.Type) == nil {
+				continue
+			}
+			sourceKey := paramSourceKey(&cc.cfg, p.FlagName)
+			if filter && ((matchKey && p.FlagName != key) || (!matchKey && sourceKey != key)) {
+				continue
+			}
+			def, _ := paramDefault(p.Type, p.Default)
+			if p.Type == "[]string" {
+				def = []string{}
+			}
+			in := configParameterInfo{
+				SettingInfo: SettingInfo{
+					Key: p.FlagName, Env: flagToEnvVar(prefix, p.FlagName),
+					ConfigKey: flagToConfigKey(p.FlagName), SourceKey: sourceKey,
+					Type: p.Type, Desc: p.Desc, Default: def, Secret: p.Secret,
+				},
+				Command: strings.Join(meta.CommandPath, " "),
+			}
+			in.Value, in.Layer = cc.parameterValue(p, in.SettingInfo)
+			b := settingBase{secret: p.Secret, typeName: p.Type}
+			in.Default, in.Value = b.redact(in.Default), b.redact(in.Value)
+			infos = append(infos, in)
+		}
+	}
+	sortParameterInfos(infos)
+	return infos
+}
+
+// parameterValue implements settings@ConfigParameterResolution without keeping
+// Source values, logging rejected values, or changing dispatch resolution state.
+func (cc *configCmd) parameterValue(p ParamMeta, in SettingInfo) (any, Layer) {
+	_ = cc.v.BindEnv(in.ConfigKey, in.Env)
+	if cc.v.IsSet(in.ConfigKey) {
+		raw := cc.v.Get(in.ConfigKey)
+		layer := LayerViper
+		if env, ok := viperEnvValue(envPrefixFor(&cc.cfg), in.Env, in.ConfigKey, cc.cfg.settings.allowEmptyEnv); ok && raw == any(env) {
+			layer = LayerEnv
+		} else if cc.v.InConfig(in.ConfigKey) {
+			layer = LayerConfig
+		}
+		switch p.Type {
+		case "string":
+			return cc.v.GetString(in.ConfigKey), layer
+		case "[]string":
+			return cc.v.GetStringSlice(in.ConfigKey), layer
+		default:
+			if s, ok := raw.(string); ok && strings.TrimSpace(s) == "" {
+				zero, _ := zeroForType(p.Type)
+				return zero, layer
+			}
+			if value, err := paramConverter(p.Type)(raw); err == nil {
+				return value, layer
+			}
+			return raw, layer // keep a malformed value visible for diagnosis
+		}
+	}
+	if src := cc.cfg.settings.source; src != nil {
+		if raw, ok := src.Lookup(in.SourceKey); ok {
+			if value, err := paramConverter(p.Type)(raw); err == nil {
+				return value, LayerSource
+			}
+		}
+	}
+	return in.Default, LayerDefault
+}
+
+func (cc *configCmd) getParameters(w io.Writer, key string, asJSON bool) error {
+	infos := cc.parameterInfos(key, true)
+	if len(infos) == 0 {
+		return fmt.Errorf("%w %q", ErrUnknownSetting, key)
+	}
+	h := cc.header()
+	if asJSON {
+		return writeJSON(w, struct {
+			configHeader
+			Parameters []configParameter `json:"parameters"`
+		}{h, configParameters(infos)})
+	}
+	h.writeText(w)
+	for i, in := range infos {
+		if i > 0 {
+			fmt.Fprintln(w)
+		}
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		for _, row := range [][2]string{
+			{"Key", textCell(in.Key)},
+			{"Command", textCell(in.Command)},
+			{"Env", textCell(in.Env)},
+			{"Config key", textCell(in.ConfigKey)},
+			{"Source key", textCell(in.SourceKey)},
+			{"Type", textCell(in.Type)},
+			{"Description", textCell(in.Desc)},
+			{"Default", textValue(in.Default)},
+			{"Value", textValue(in.Value)},
+			{"From", textCell(string(in.Layer))},
+			{"Secret", fmt.Sprint(in.Secret)},
+		} {
+			fmt.Fprintf(tw, "%s\t%s\n", row[0], row[1])
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

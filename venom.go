@@ -211,7 +211,7 @@ func (a *App) prepare(fns []interface{}) (*cobra.Command, *viper.Viper, string, 
 	params := newParamSource(&cfg, v, metas) // see parameters@ParameterSource
 	reg := a.cfg.registry()
 	root := buildCommandTreeLive(a.cfg.appName, metas, v, params.take, reg.liveHandle)
-	configCmd, err := addConfigCommand(&a.cfg, root, v)
+	configCmd, err := addConfigCommand(&a.cfg, root, v, metas)
 	if err != nil {
 		return nil, nil, "", err
 	}
