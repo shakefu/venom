@@ -211,7 +211,10 @@ func (a *App) prepare(fns []interface{}) (*cobra.Command, *viper.Viper, string, 
 	params := newParamSource(&cfg, v, metas) // see parameters@ParameterSource
 	reg := a.cfg.registry()
 	root := buildCommandTreeLive(a.cfg.appName, metas, v, params.take, reg.liveHandle)
-	configCmd, err := addConfigCommand(&a.cfg, root, v, metas)
+	// bound records the flags the hook below binds on v. Only the config
+	// command's report reads it; see settings@ConfigParameterResolution.
+	bound := &flagBindings{}
+	configCmd, err := addConfigCommand(&a.cfg, root, v, metas, bound)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -222,16 +225,8 @@ func (a *App) prepare(fns []interface{}) (*cobra.Command, *viper.Viper, string, 
 	// Bind viper to the executing command's flags just before each run.
 	// settingsErr is set below; see settings@AppSettings.
 	var settingsErr error
-	var boundFlagKeys []string // config keys the previous dispatch bound flags to
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
-		// A reused tree must not expose a flag an earlier dispatch was given,
-		// a secret included, through the shared viper instance: not to the
-		// config command's report and not on the row of another command that
-		// shares the flag name. See settings@ConfigParameterResolution.
-		for _, key := range boundFlagKeys {
-			_ = v.BindFlagValue(key, unboundFlagValue(key))
-		}
-		boundFlagKeys = bindCommandFlags(&cfg, v, cmd, metas)
+		bindCommandFlags(&cfg, v, cmd, metas, bound)
 		inConfig := inCommand(cmd, configCmd) // the config command reports load errors itself
 		if !inConfig {
 			if err := settingsRunError(cmd, settingsErr); err != nil {

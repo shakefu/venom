@@ -624,23 +624,44 @@ were dispatched with no command-line flags: an environment variable, a
 config-file value or a value an extension wrote to viper, then a valid source
 value, then the annotation default. `FROM` is `env`, `config`, `viper`,
 `source` or `default`. A flag is never a layer: `config` is given no other
-command's flags, and on a `Build` root that is dispatched more than once, a
-flag an earlier command was given, a `@secret` one included, is not reported
-either. Environment, config-file and viper values that the command's own
-strict conversion would reject are shown unconverted so they can be
-diagnosed; a source value that does not convert is skipped, as at dispatch,
-but without the warning. Reporting reads only the source's local cache and
-does not change later dispatches.
+command's flags, and on a `Build` root that is dispatched more than once,
+`config` temporarily masks changed flags from earlier dispatches (including
+`@secret` flags) while building its report and restores viper's flag bindings
+before returning, so earlier flags are ignored without modifying viper's
+bindings or values for other commands or embedders (even if an extension sets
+a persistent pre-run hook on `config`). Because cobra keeps parsed flags on
+their command across dispatches, re-dispatching that command without the flag
+still receives the earlier flag's value, which `config` does not show.
+Environment, config-file and viper values that the command's own strict
+conversion would reject are shown unconverted so they can be diagnosed; a
+source value that does not convert is skipped, as at dispatch, but without the
+warning. Reporting reads only the source's local cache and does not change
+later dispatches.
 
-One limit on `FROM`: viper does not say whether a value came from `v.Set`, so
-`config` infers it. A `v.Set` over an environment variable shows as `viper`,
-unless its value equals the variable's text, which shows as `env`. A `v.Set`
-over a key the config file also holds, with no environment variable set, shows
-the set value with `FROM` `config`. And under a `WithEnvPrefix` that is not
-all upper case, a `v.Set` is hidden behind an environment variable named with
-the prefix as written (`myapp_PORT`): `config` shows that variable's value as
-`env`, while the command itself receives the set value. Otherwise a `v.Set`
-or `v.SetDefault` value shows as `viper`.
+Limits on `FROM` and values under `WithViper`: viper does not expose which
+layer supplied a value, which variables `v.BindEnv` bound, or its key
+replacer, empty-variable policy or aliases, so `config` infers the layer and
+reads the `AutomaticEnv` and bound environment names directly:
+
+- **`FROM` alone:** A `v.Set` value shows as `env` if it equals the text of
+  the compared environment variable, as `config` when the loaded config file
+  also holds the key (and no `AutomaticEnv` variable is set), and as `viper`
+  otherwise. A variable bound via `WithViper` `v.BindEnv` shows as `config`
+  when the loaded config file also holds the key, and as `viper` otherwise.
+- **Bound name differing from `AutomaticEnv`:** When a `WithEnvPrefix` is not
+  all upper case (e.g. `myapp_PORT`) or a `WithViper` extension calls
+  `v.SetEnvPrefix`, and only the bound variable is set while the `AutomaticEnv`
+  variable is unset: if the config file contains the key, `config` reports the
+  bound variable (`env`), even though a `v.Set` or `WithViper` `v.BindEnv`
+  value wins at dispatch; if the config file does not contain the key, `config`
+  reports viper's value (matching `v.Set` and `v.BindEnv`, while also reporting
+  `v.SetDefault` even though the bound variable wins at dispatch).
+- **Custom viper lookup policies:** If a `WithViper` extension calls
+  `v.SetEnvKeyReplacer`, `v.AllowEmptyEnv` or `v.RegisterAlias`, dispatch reads
+  the variables viper's modified policy selects while `config` reads the
+  `AutomaticEnv` and bound names using Venom's hyphen-to-underscore rule and
+  `WithAllowEmptyEnv` policy; the reported value is never `nil`, though it can
+  differ from what the command receives.
 
 Values print as the declared type formats them (`worker.memory` above is an
 `int64`). In text, a cell holding a tab, newline or other control character is
@@ -798,7 +819,7 @@ app.Execute(serve, initProject)
 
 Callbacks fire after Venom completes its internal setup (env prefix, config paths, config file read, command tree, flag-binding hook installed) and before the CLI dispatches. Flags are bound to viper later, when cobra runs that `PersistentPreRunE` hook for the executing command, so callbacks see config-file and environment values but not flag bindings. A non-nil return aborts: `Execute` handles the error with its standard error exit policy; `Build` returns the error to the caller with no artifacts.
 
-A `WithCobra` callback that replaces `root.PersistentPreRunE` must call the previous hook, or flag binding, deferred settings errors, dynamic-source lookups for plain parameters and live parameters' flag pins are lost. `WithCobra` callbacks also see the built-in config command (`venom.ConfigCommand(root)`, see [The config command](#the-config-command)):
+A `WithCobra` callback that replaces `root.PersistentPreRunE` must call the previous hook, or flag binding, deferred settings errors, dynamic-source lookups for plain parameters and live parameters' flag pins are lost. Likewise, cobra only runs the nearest `PersistentPreRunE` (or `PersistentPreRun`) in the command hierarchy, so setting `PersistentPreRunE` on a subcommand skips `root.PersistentPreRunE` unless the subcommand hook chains `root.PersistentPreRunE(cmd, args)`. `WithCobra` callbacks also see the built-in config command (`venom.ConfigCommand(root)`, see [The config command](#the-config-command)):
 
 ```go
 prev := root.PersistentPreRunE
