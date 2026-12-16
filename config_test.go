@@ -180,7 +180,7 @@ func TestBindCommandFlags(t *testing.T) {
 	// Set the flag value.
 	child.Flags().Set("port", "9090")
 
-	bindCommandFlags(cfg, v, child, metas)
+	bindCommandFlags(cfg, v, child, metas, nil)
 
 	// Viper should now be able to read the flag value.
 	got := v.GetString("port")
@@ -219,7 +219,7 @@ func TestResolveParamValuePriority(t *testing.T) {
 		// Set flag value (simulates CLI --host=flag-host).
 		child.Flags().Set("host", "flag-host")
 
-		bindCommandFlags(cfg, v, child, metas)
+		bindCommandFlags(cfg, v, child, metas, nil)
 
 		got := v.GetString("host")
 		if got != "flag-host" {
@@ -252,7 +252,7 @@ func TestResolveParamValuePriority(t *testing.T) {
 		os.Setenv("TESTAPP_HOST", "env-host")
 		defer os.Unsetenv("TESTAPP_HOST")
 
-		bindCommandFlags(cfg, v, child, metas)
+		bindCommandFlags(cfg, v, child, metas, nil)
 
 		got := v.GetString("host")
 		if got != "env-host" {
@@ -282,7 +282,7 @@ func TestResolveParamValuePriority(t *testing.T) {
 			},
 		}
 
-		bindCommandFlags(cfg, v, child, metas)
+		bindCommandFlags(cfg, v, child, metas, nil)
 
 		got := v.GetString("host")
 		if got != "default-host" {
@@ -318,7 +318,7 @@ func TestRequiredFlagValidation(t *testing.T) {
 		root.AddCommand(cmd)
 
 		// Bind flags so viper knows about them.
-		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta})
+		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta}, nil)
 
 		// Execute the RunE directly without setting the flag.
 		err := cmd.RunE(cmd, []string{})
@@ -359,7 +359,7 @@ func TestRequiredFlagValidation(t *testing.T) {
 		os.Setenv("TESTAPP_PORT", "3000")
 		defer os.Unsetenv("TESTAPP_PORT")
 
-		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta})
+		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta}, nil)
 
 		err := cmd.RunE(cmd, []string{})
 		if err != nil {
@@ -392,7 +392,7 @@ func TestRequiredFlagValidation(t *testing.T) {
 		// Set the flag directly.
 		cmd.Flags().Set("port", "8080")
 
-		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta})
+		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta}, nil)
 
 		err := cmd.RunE(cmd, []string{})
 		if err != nil {
@@ -432,7 +432,7 @@ func TestRequiredSliceFlagValidation(t *testing.T) {
 
 	t.Run("unset_returns_error", func(t *testing.T) {
 		cfg, v, cmd, meta, _ := setup(t)
-		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta})
+		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta}, nil)
 
 		err := cmd.RunE(cmd, []string{})
 		if err == nil {
@@ -448,7 +448,7 @@ func TestRequiredSliceFlagValidation(t *testing.T) {
 		if err := cmd.Flags().Set("tags", "a,b"); err != nil {
 			t.Fatalf("set flag: %v", err)
 		}
-		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta})
+		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta}, nil)
 
 		if err := cmd.RunE(cmd, []string{}); err != nil {
 			t.Fatalf("expected no error, got: %v", err)
@@ -461,7 +461,7 @@ func TestRequiredSliceFlagValidation(t *testing.T) {
 	t.Run("satisfied_by_env", func(t *testing.T) {
 		cfg, v, cmd, meta, got := setup(t)
 		t.Setenv("SLICEAPP_TAGS", "a b")
-		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta})
+		bindCommandFlags(cfg, v, cmd, []*FuncMeta{meta}, nil)
 
 		if err := cmd.RunE(cmd, []string{}); err != nil {
 			t.Fatalf("expected no error, got: %v", err)

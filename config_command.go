@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"reflect"
 	"sort"
 	"strconv"
@@ -102,8 +103,9 @@ func claimsName(root, except *cobra.Command, name string) bool {
 }
 
 // addConfigCommand adds the built-in config command to root when the App
-// asked for one, returning it (nil when not asked for).
-func addConfigCommand(cfg *appConfig, root *cobra.Command, v *viper.Viper, metas []*FuncMeta) (*cobra.Command, error) {
+// asked for one, returning it (nil when not asked for). bound is the record
+// of the flags the root PersistentPreRunE binds on v, which the report masks.
+func addConfigCommand(cfg *appConfig, root *cobra.Command, v *viper.Viper, metas []*FuncMeta, bound *flagBindings) (*cobra.Command, error) {
 	if cfg.settings.configCommand == "" {
 		return nil, nil
 	}
@@ -114,7 +116,7 @@ func addConfigCommand(cfg *appConfig, root *cobra.Command, v *viper.Viper, metas
 	if deferredLoadExempt[name] || claimsName(root, nil, name) {
 		return nil, configCollision(name)
 	}
-	cc := &configCmd{cfg: *cfg, v: v, metas: metas}
+	cc := &configCmd{cfg: *cfg, v: v, metas: metas, bound: bound}
 	cmd := cc.command(name)
 	root.AddCommand(cmd)
 	return cmd, nil
@@ -149,6 +151,7 @@ type configCmd struct {
 	cfg   appConfig
 	v     *viper.Viper
 	metas []*FuncMeta
+	bound *flagBindings // flags bound on v; masked while parameterInfos reads v
 }
 
 func (cc *configCmd) command(name string) *cobra.Command {
@@ -156,10 +159,11 @@ func (cc *configCmd) command(name string) *cobra.Command {
 	root := &cobra.Command{
 		Use:         name,
 		Short:       "show settings and parameters, their values and where they came from",
-		Args:        cobra.NoArgs,
+		Args:        withJSONReset(cobra.NoArgs),
 		Annotations: map[string]string{configCommandAnnotation: "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true // a runtime error is not a usage error
+			defer resetJSONFlag(cmd)
 			return cc.list(cmd.OutOrStdout(), listJSON)
 		},
 	}
@@ -169,9 +173,10 @@ func (cc *configCmd) command(name string) *cobra.Command {
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "list settings and parameters, their values and where they came from",
-		Args:  cobra.NoArgs,
+		Args:  withJSONReset(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true // a runtime error is not a usage error
+			defer resetJSONFlag(cmd)
 			return cc.list(cmd.OutOrStdout(), subJSON)
 		},
 	}
@@ -181,9 +186,10 @@ func (cc *configCmd) command(name string) *cobra.Command {
 	get := &cobra.Command{
 		Use:   "get KEY",
 		Short: "show a setting or matching parameters with their names in every layer",
-		Args:  cobra.ExactArgs(1),
+		Args:  withJSONReset(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true // a runtime error is not a usage error
+			defer resetJSONFlag(cmd)
 			return cc.get(cmd.OutOrStdout(), args[0], getJSON)
 		},
 	}
@@ -193,9 +199,10 @@ func (cc *configCmd) command(name string) *cobra.Command {
 	check := &cobra.Command{
 		Use:   "check KEY VALUE",
 		Short: "check whether a value is acceptable for a setting, without applying it",
-		Args:  cobra.ExactArgs(2),
+		Args:  withJSONReset(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true // a runtime error is not a usage error
+			defer resetJSONFlag(cmd)
 			return cc.check(cmd.OutOrStdout(), args[0], args[1], checkJSON)
 		},
 	}
@@ -203,6 +210,29 @@ func (cc *configCmd) command(name string) *cobra.Command {
 
 	root.AddCommand(list, get, check)
 	return root
+}
+
+// withJSONReset wraps an Args validator so a rejected argument count also
+// clears --json before Cobra aborts without running RunE.
+func withJSONReset(check cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := check(cmd, args); err != nil {
+			resetJSONFlag(cmd)
+			return err
+		}
+		return nil
+	}
+}
+
+// resetJSONFlag clears cmd's --json flag once cmd has run with it. Cobra
+// keeps a parsed flag's value and changed mark on its command, so without
+// this a Build root that is dispatched more than once would write JSON for
+// every later dispatch of cmd, given --json or not.
+func resetJSONFlag(cmd *cobra.Command) {
+	if f := cmd.Flags().Lookup("json"); f != nil && f.Changed {
+		_ = f.Value.Set("false")
+		f.Changed = false
+	}
 }
 
 func (cc *configCmd) registry() *Settings {
@@ -522,7 +552,14 @@ func sortParameterInfos(infos []configParameterInfo) {
 // parameterInfos implements settings@ConfigParameterFields and resolves only
 // the selected parameters, so the Source is never asked for a parameter KEY
 // does not name. Full parameter keys take precedence over source keys.
+//
+// While it runs, the flags earlier dispatches of a reused tree were given are
+// masked on the viper instance, which holds its own flag bindings again when
+// it returns (settings@ConfigParameterResolution). The masking is done here
+// and not in the root PersistentPreRunE, which cobra skips when an extension
+// gives the config command a persistent pre-run hook of its own.
 func (cc *configCmd) parameterInfos(key string, filter bool) []configParameterInfo {
+	defer cc.bound.maskChanged(cc.v)()
 	matchKey := false
 	if filter {
 		for _, meta := range cc.metas {
@@ -576,39 +613,56 @@ func nonNilStrings(v any) any {
 }
 
 // parameterValue implements the steps of settings@ConfigParameterResolution:
-// the value and layer the parameter's own command would resolve right now,
-// minus the flag layer, which the config command is never given. It keeps no
-// Source value, logs no rejected one and leaves the shared viper instance as
-// it is.
+// the value and layer the parameter's own command would resolve right now on
+// a freshly prepared tree, minus the flag layer, which the config command is
+// never given. It keeps no Source value, logs no rejected one and sets no
+// viper value.
+//
+// Viper is asked for a value only where it reports the key set, so a row is
+// never nil, whatever a WithViper extension changed on the instance. Its
+// public API does not tell which layer supplied a value; the cases in which
+// the row therefore differs from a dispatch are listed in that design.
 func (cc *configCmd) parameterValue(p ParamMeta, in SettingInfo) (any, Layer) {
-	prefix := envPrefixFor(&cc.cfg)
+	key := in.ConfigKey
 	allowEmpty := cc.cfg.settings.allowEmptyEnv
-	if autoVal, hasAuto := viperAutoEnvValue(prefix, in.ConfigKey, allowEmpty); hasAuto {
-		// Step 1: viper reads the AutomaticEnv name itself, below a Set only,
-		// so its value is the environment's unless a Set replaced it.
-		raw := cc.v.Get(in.ConfigKey)
-		layer := LayerViper
-		if raw == any(autoVal) {
-			layer = LayerEnv
+	// The AutomaticEnv name takes the prefix viper holds, which a WithViper
+	// extension may have changed; the bound name is the one a dispatch binds.
+	autoVal, hasAuto := viperAutoEnvValue(cc.v.GetEnvPrefix(), key, allowEmpty)
+	boundVal, hasBound := boundEnvValue(in.Env, allowEmpty)
+	if cc.v.IsSet(key) {
+		raw := cc.v.Get(key)
+		inCfg := cc.v.InConfig(key)
+		switch {
+		case hasAuto:
+			// Step 1: viper reads the AutomaticEnv name itself, below a Set
+			// only, so its value is the environment's unless a Set replaced it.
+			layer := LayerViper
+			if raw == any(autoVal) {
+				layer = LayerEnv
+			}
+			return cc.viperParameterValue(p, key, raw), layer
+		case hasBound && inCfg:
+			// Step 2: the name a dispatch binds outranks the config file, which
+			// supplies viper's value until that name is bound.
+			return convertParameterEnvValue(p.Type, boundVal), LayerEnv
+		default:
+			// Step 3: a Set, SetDefault or BindEnv of an extension or embedder,
+			// or the config file.
+			layer := LayerViper
+			if hasBound && raw == any(boundVal) {
+				layer = LayerEnv
+			} else if inCfg {
+				layer = LayerConfig
+			}
+			return cc.viperParameterValue(p, key, raw), layer
 		}
-		return cc.viperParameterValue(p, in.ConfigKey, raw), layer
 	}
-	if envVal, hasBound := viperEnvValue(prefix, in.Env, in.ConfigKey, allowEmpty); hasBound {
-		// Step 2: the name a dispatch binds, which AutomaticEnv misses under
-		// a prefix that is not all upper case. At dispatch it outranks the
-		// config file and a SetDefault; it is read here without binding it.
-		return convertParameterEnvValue(p.Type, envVal), LayerEnv
-	}
-	if cc.v.IsSet(in.ConfigKey) {
-		// Step 3: the config file, or a Set or SetDefault.
-		layer := LayerViper
-		if cc.v.InConfig(in.ConfigKey) {
-			layer = LayerConfig
-		}
-		return cc.viperParameterValue(p, in.ConfigKey, cc.v.Get(in.ConfigKey)), layer
+	if hasBound {
+		// Step 4: the name a dispatch binds, read here without binding it.
+		return convertParameterEnvValue(p.Type, boundVal), LayerEnv
 	}
 	if src := cc.cfg.settings.source; src != nil {
-		// Step 4: Lookup is called here only, for a parameter no environment
+		// Step 5: Lookup is called here only, for a parameter no environment
 		// variable and no viper value resolves.
 		if raw, ok := src.Lookup(in.SourceKey); ok {
 			if value, err := paramConverter(p.Type)(raw); err == nil {
@@ -618,7 +672,19 @@ func (cc *configCmd) parameterValue(p ParamMeta, in SettingInfo) (any, Layer) {
 			// a warning: only dispatch warns (parameters@ParameterSource).
 		}
 	}
-	return in.Default, LayerDefault // step 5
+	return in.Default, LayerDefault // step 6
+}
+
+// boundEnvValue returns the text of the environment variable a dispatch binds
+// to a parameter's config key (runtime@FlagBindingProcedure): envName alone,
+// with "-" read as "_" as setupViper's key replacer reads it, honouring the
+// WithAllowEmptyEnv policy. Unlike viperEnvValue it never tries the
+// AutomaticEnv name, which parameterValue reads under the prefix viper holds.
+func boundEnvValue(envName string, allowEmpty bool) (string, bool) {
+	if val, ok := os.LookupEnv(strings.ReplaceAll(envName, "-", "_")); ok && (val != "" || allowEmpty) {
+		return val, true
+	}
+	return "", false
 }
 
 // viperParameterValue is the read a command performs for a parameter whose

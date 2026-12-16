@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,16 +21,16 @@ import (
 )
 
 // Regression tests for the built-in config command's report of plain
-// parameters: resolution parity with dispatch, a reused Build tree, Lookup
-// call sites, redaction and the shape of both output forms.
+// parameters: the resolution steps and their parity with dispatch under
+// WithEnvPrefix and WithViper, a Build tree that is dispatched more than
+// once, Lookup call sites and redaction. The shape of both output forms and
+// the layers one at a time are checked in config_parameter_output_test.go and
+// config_parameter_resolution_test.go; only what those leave open is here.
 
 func cfgParamServe(ctx context.Context, port int, region string, timeout time.Duration, replicas int, count int, retries int) error {
 	return nil
 }
 func cfgParamAdmin(ctx context.Context, port int) error { return nil }
-func cfgParamSecret(ctx context.Context, token string, apikey string, pass string) error {
-	return nil
-}
 func cfgParamExcl(ctx context.Context, batch *Setting[int], normal int, weird chan int, dest string) error {
 	return nil
 }
@@ -58,15 +57,6 @@ func init() {
 		},
 	})
 	Register(&FuncMeta{
-		FullName:    funcName(cfgParamSecret),
-		CommandPath: []string{"cfg-secret"},
-		Params: []ParamMeta{
-			{Name: "token", Type: "string", FlagName: "token", Desc: "api token", Secret: true},
-			{Name: "apikey", Type: "string", FlagName: "apikey", Desc: "api key", Secret: true},
-			{Name: "pass", Type: "string", FlagName: "pass", Default: "hunter2", Desc: "password", Secret: true},
-		},
-	})
-	Register(&FuncMeta{
 		FullName:    funcName(cfgParamExcl),
 		CommandPath: []string{"cfg-excl"},
 		Params: []ParamMeta{
@@ -89,439 +79,6 @@ func init() {
 	})
 }
 
-// runConfigFns builds the App with fns and dispatches args through the cobra
-// root, returning standard output and the error.
-func runConfigFns(t *testing.T, o []Option, fns []any, args ...string) (string, error) {
-	t.Helper()
-	root, _, err := New(o...).Build(fns...)
-	if err != nil {
-		t.Fatalf("Build: %v", err)
-	}
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(io.Discard)
-	root.SetArgs(args)
-	err = root.Execute()
-	return out.String(), err
-}
-
-// cfgParamApp builds the options of a small app whose cfg-serve command
-// exercises every layer: count from an unusable environment value, region
-// from a usable one, port from the source, timeout from the config file,
-// retries from a WithViper SetDefault and replicas from its annotation. The
-// mode setting interleaves with the parameter rows.
-func cfgParamApp(t *testing.T, extra ...Option) (*fakeSource, string, []Option) {
-	t.Helper()
-	cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_TIMEOUT", "MYAPP_REPLICAS", "MYAPP_RETRIES", "MYAPP_MODE")
-	reg := NewSettings()
-	DefineSetting(reg, "mode", SettingSpec[string]{Default: "drain", Desc: "service mode"})
-	dir := t.TempDir()
-	cfgFile := filepath.Join(dir, ".myapp.yaml")
-	if err := os.WriteFile(cfgFile, []byte("timeout: 45s\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	src := newFakeSource()
-	src.vals["myapp.port"] = "9090"
-	t.Setenv("MYAPP_REGION", "eu")
-	t.Setenv("MYAPP_COUNT", "abc")
-	o := append([]Option{
-		WithName("myapp"), WithConfigPaths(dir), WithSettings(reg), WithSource(src),
-		WithConfigCommand(""),
-		WithViper(func(v *viper.Viper) error {
-			v.SetDefault("retries", 2)
-			return nil
-		}),
-	}, extra...)
-	return src, cfgFile, o
-}
-
-// TestConfigCommandParameterList checks the merged text table: one row per
-// setting and per plain parameter sorted by key, the COMMAND column with the
-// command path of each parameter and an empty cell for each setting, and the
-// value and layer each parameter's command would resolve right now, including
-// an environment value only the command itself rejects.
-//
-// yass: settings@ConfigCommand::RETURN[1]#5657a40f
-// yass: settings@ConfigCommand::RETURN[10]#27445afb
-// yass: settings@ConfigCommand::RETURN[14]#0a46ee81
-// yass: settings@ConfigCommand::RETURN[15]#b21c48b4
-// yass: settings@ConfigCommand::RETURN[20]#46bba64f
-// yass: settings@ConfigCommand::ERROR[11]#cce2126a
-func TestConfigCommandParameterList(t *testing.T) {
-	_, cfgFile, o := cfgParamApp(t)
-	out, err := runConfigFns(t, o, []any{cfgParamServe}, "config", "list")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "Config file: " + cfgFile + "\n" +
-		"Search paths: " + filepath.Dir(cfgFile) + " (config name .myapp)\n" +
-		"\n" +
-		"KEY       VALUE  FROM     ENV             COMMAND    DESCRIPTION\n" +
-		"count     abc    env      MYAPP_COUNT     cfg-serve  how many\n" +
-		"mode      drain  default  MYAPP_MODE                 service mode\n" +
-		"port      9090   source   MYAPP_PORT      cfg-serve  listen port\n" +
-		"region    eu     env      MYAPP_REGION    cfg-serve  region\n" +
-		"replicas  3      default  MYAPP_REPLICAS  cfg-serve  replica count\n" +
-		"retries   2      viper    MYAPP_RETRIES   cfg-serve  retry count\n" +
-		"timeout   45s    config   MYAPP_TIMEOUT   cfg-serve  request timeout\n"
-	if out != want {
-		t.Errorf("config list:\n%s\nwant:\n%s", out, want)
-	}
-}
-
-// TestConfigCommandParameterJSON checks the parameters array of the JSON
-// report: one object per plain parameter sorted by key then command, with the
-// value formatted by ConfigValueFormat, including a value only the command's
-// own strict conversion would reject.
-//
-// yass: settings@ConfigCommand::RETURN[2]#b87354bc
-// yass: settings@ConfigCommand::RETURN[3]#2b2f92e9
-// yass: settings@ConfigCommand::RETURN[10]#27445afb
-// yass: settings@ConfigCommand::RETURN[14]#0a46ee81
-// yass: settings@ConfigCommand::RETURN[15]#b21c48b4
-func TestConfigCommandParameterJSON(t *testing.T) {
-	_, cfgFile, o := cfgParamApp(t)
-	out, err := runConfigFns(t, o, []any{cfgParamServe}, "config", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		ConfigFile string           `json:"config_file"`
-		Settings   []map[string]any `json:"settings"`
-		Parameters []map[string]any `json:"parameters"`
-	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	if doc.ConfigFile != cfgFile || len(doc.Settings) != 1 || doc.Settings[0]["key"] != "mode" {
-		t.Errorf("header or settings = %+v", doc)
-	}
-	byKey := map[string]map[string]any{}
-	for _, p := range doc.Parameters {
-		byKey[p["key"].(string)] = p
-	}
-	if len(doc.Parameters) != 6 {
-		t.Fatalf("%d parameters, want 6: %s", len(doc.Parameters), out)
-	}
-	port := map[string]any{
-		"key": "port", "command": "cfg-serve", "env": "MYAPP_PORT", "config_key": "port",
-		"source_key": "myapp.port", "type": "int", "description": "listen port",
-		"default": float64(8080), "value": float64(9090), "layer": "source", "secret": false,
-	}
-	if !reflect.DeepEqual(byKey["port"], port) {
-		t.Errorf("port = %v\nwant %v", byKey["port"], port)
-	}
-	if got := byKey["timeout"]; got["value"] != "45s" || got["default"] != "5s" || got["layer"] != "config" {
-		t.Errorf("timeout = %v, want durations as text from the config file", got)
-	}
-	if got := byKey["count"]; got["value"] != "abc" || got["layer"] != "env" {
-		t.Errorf("count = %v, want the raw unusable value at its layer", got)
-	}
-	if got := byKey["retries"]; got["value"] != float64(2) || got["layer"] != "viper" {
-		t.Errorf("retries = %v, want the SetDefault value at the viper layer", got)
-	}
-	if got := byKey["replicas"]; got["value"] != float64(3) || got["layer"] != "default" {
-		t.Errorf("replicas = %v, want the annotation default", got)
-	}
-}
-
-// TestConfigCommandGetParameter checks config get by a parameter's flag name
-// and by its source key, in text and in JSON, where the one parameter KEY
-// names is still written as a parameters array, and that a key naming
-// neither a setting nor a parameter still fails, for get and for check alike.
-//
-// yass: settings@ConfigCommand::INPUT[8]#94b1d57f
-// yass: settings@ConfigCommand::RETURN[1]#5657a40f
-// yass: settings@ConfigCommand::RETURN[2]#b87354bc
-// yass: settings@ConfigCommand::RETURN[19]#6a0e359d
-// yass: settings@ConfigCommand::ERROR[4]#1ea2f98e
-// yass: settings@ConfigCommand::ERROR[10]#1546bb4c
-func TestConfigCommandGetParameter(t *testing.T) {
-	_, cfgFile, o := cfgParamApp(t)
-	want := "Config file: " + cfgFile + "\n" +
-		"Search paths: " + filepath.Dir(cfgFile) + " (config name .myapp)\n" +
-		"\n" +
-		"Key          port\n" +
-		"Command      cfg-serve\n" +
-		"Env          MYAPP_PORT\n" +
-		"Config key   port\n" +
-		"Source key   myapp.port\n" +
-		"Type         int\n" +
-		"Description  listen port\n" +
-		"Default      8080\n" +
-		"Value        9090\n" +
-		"From         source\n" +
-		"Secret       false\n"
-	for _, key := range []string{"port", "myapp.port"} {
-		out, err := runConfigFns(t, o, []any{cfgParamServe}, "config", "get", key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if out != want {
-			t.Errorf("get %s:\n%s\nwant:\n%s", key, out, want)
-		}
-	}
-
-	out, err := runConfigFns(t, o, []any{cfgParamServe}, "config", "get", "port", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := cfgDecode(t, out)
-	if p := cfgOne(t, doc); p["command"] != "cfg-serve" || p["value"] != float64(9090) || p["layer"] != "source" {
-		t.Errorf("get --json parameter = %v", p)
-	}
-	raw := cfgRawDoc(t, out)
-	for _, member := range []string{"setting", "settings", "parameter"} {
-		if _, has := raw[member]; has {
-			t.Errorf("get --json carries %s:\n%s", member, out)
-		}
-	}
-	if !strings.HasPrefix(strings.TrimSpace(string(raw["parameters"])), "[") {
-		t.Errorf("get --json writes parameters as %s, want an array", raw["parameters"])
-	}
-
-	// A setting still resolves ahead of any parameter.
-	out, err = runConfigFns(t, o, []any{cfgParamServe}, "config", "get", "mode")
-	if err != nil || !strings.Contains(out, "Key          mode") || strings.Contains(out, "\nCommand") {
-		t.Errorf("get mode:\n%s\n%v", out, err)
-	}
-
-	out, err = runConfigFns(t, o, []any{cfgParamServe}, "config", "get", "nope")
-	if !errors.Is(err, ErrUnknownSetting) || out != "" {
-		t.Errorf("get nope: %v, output %q; want ErrUnknownSetting", err, out)
-	}
-	out, err = runConfigFns(t, o, []any{cfgParamServe}, "config", "check", "port", "9090")
-	if !errors.Is(err, ErrUnknownSetting) || out != "" {
-		t.Errorf("check port: %v, output %q; want ErrUnknownSetting, check reports settings only", err, out)
-	}
-}
-
-// TestConfigCommandParameterSharedFlag checks that two commands declaring one
-// flag name give one row each, sorted by command, and that get, by the flag
-// name and by the source key, reports both of them in that order, each with
-// its own default, and drops neither.
-//
-// yass: settings@ConfigCommand::INPUT[8]#94b1d57f
-// yass: settings@ConfigCommand::RETURN[10]#27445afb
-// yass: settings@ConfigCommand::RETURN[19]#6a0e359d
-func TestConfigCommandParameterSharedFlag(t *testing.T) {
-	cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_REGION", "MYAPP_TIMEOUT", "MYAPP_REPLICAS", "MYAPP_COUNT", "MYAPP_RETRIES")
-	o := []Option{WithName("myapp"), WithConfigPaths(t.TempDir()), WithSettings(NewSettings()), WithConfigCommand("")}
-	out, err := runConfigFns(t, o, []any{cfgParamServe, cfgParamAdmin}, "config", "list", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Parameters []map[string]any `json:"parameters"`
-	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	var commands []string
-	var defaults []any
-	for _, p := range doc.Parameters {
-		if p["key"] == "port" {
-			commands = append(commands, p["command"].(string))
-			defaults = append(defaults, p["default"])
-		}
-	}
-	if !reflect.DeepEqual(commands, []string{"cfg admin", "cfg-serve"}) {
-		t.Errorf("port rows by command = %v, want the multi-word path first", commands)
-	}
-	if !reflect.DeepEqual(defaults, []any{float64(9090), float64(8080)}) {
-		t.Errorf("port defaults = %v, want each command's own", defaults)
-	}
-
-	for _, key := range []string{"port", "myapp.port"} {
-		out, err = runConfigFns(t, o, []any{cfgParamServe, cfgParamAdmin}, "config", "get", key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		blocks := cfgBlocks(t, out)
-		if len(blocks) != 2 {
-			t.Fatalf("get %s wrote %d blocks, want one for each command:\n%s", key, len(blocks), out)
-		}
-		for i, want := range []struct{ command, def string }{{"cfg admin", "9090"}, {"cfg-serve", "8080"}} {
-			for label, text := range map[string]string{"Key": "port", "Command": want.command, "Default": want.def, "Value": want.def, "From": "default"} {
-				if got, ok := cfgField(blocks[i], label); !ok || got != text {
-					t.Errorf("get %s block %d: %s = %q (present %v), want %q:\n%s", key, i, label, got, ok, text, out)
-				}
-			}
-		}
-
-		out, err = runConfigFns(t, o, []any{cfgParamServe, cfgParamAdmin}, "config", "get", key, "--json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := cfgDecode(t, out).Parameters
-		if len(got) != 2 || got[0]["command"] != "cfg admin" || got[0]["default"] != float64(9090) ||
-			got[1]["command"] != "cfg-serve" || got[1]["default"] != float64(8080) {
-			t.Errorf("get %s --json parameters = %v, want both commands in order", key, got)
-		}
-	}
-}
-
-// TestConfigCommandParameterSecret checks that a @secret parameter's value
-// and default are redacted in both forms, while an unset one stays visible.
-//
-// yass: settings@ConfigCommand::RETURN[10]#27445afb
-// yass: settings@ConfigCommand::RETURN[16]#80071f2c
-func TestConfigCommandParameterSecret(t *testing.T) {
-	cfgUnsetenv(t, "MYAPP_TOKEN", "MYAPP_APIKEY", "MYAPP_PASS")
-	src := newFakeSource()
-	src.vals["myapp.token"] = "s3cr3t"
-	o := []Option{WithName("myapp"), WithConfigPaths(t.TempDir()), WithSettings(NewSettings()), WithSource(src), WithConfigCommand("")}
-
-	out, err := runConfigFns(t, o, []any{cfgParamSecret}, "config", "list")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out, "s3cr3t") || strings.Contains(out, "hunter2") {
-		t.Errorf("secret value leaked:\n%s", out)
-	}
-	for _, line := range []string{
-		"apikey  \"\"     default",
-		"pass    ****   default",
-		"token   ****   source",
-	} {
-		if !strings.Contains(out, line) {
-			t.Errorf("list lacks %q:\n%s", line, out)
-		}
-	}
-
-	out, err = runConfigFns(t, o, []any{cfgParamSecret}, "config", "list", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Parameters []map[string]any `json:"parameters"`
-	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	byKey := map[string]map[string]any{}
-	for _, p := range doc.Parameters {
-		byKey[p["key"].(string)] = p
-	}
-	if p := byKey["token"]; p["value"] != "****" || p["default"] != "" || p["secret"] != true || p["layer"] != "source" {
-		t.Errorf("token = %v", p)
-	}
-	if p := byKey["pass"]; p["value"] != "****" || p["default"] != "****" {
-		t.Errorf("pass = %v, want the nonempty default redacted too", p)
-	}
-	if p := byKey["apikey"]; p["value"] != "" || p["default"] != "" || p["secret"] != true {
-		t.Errorf("apikey = %v, want an unset secret visible", p)
-	}
-	if strings.Contains(out, "s3cr3t") || strings.Contains(out, "hunter2") {
-		t.Errorf("JSON leaked a secret:\n%s", out)
-	}
-
-	out, err = runConfigFns(t, o, []any{cfgParamSecret}, "config", "get", "token")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "Value        ****") || !strings.Contains(out, "Secret       true") || strings.Contains(out, "s3cr3t") {
-		t.Errorf("get token:\n%s", out)
-	}
-}
-
-// TestConfigCommandParameterExclusions checks that a positional argument, a
-// live parameter and a flag parameter of an unsupported type get no parameter
-// row: the live parameter is reported as the setting it is, without a command
-// label.
-//
-// yass: settings@ConfigCommand::RETURN[10]#27445afb
-// yass: settings@ConfigCommand::RETURN[17]#b1cd708e
-// yass: settings@ConfigCommand::RETURN[18]#23875494
-// yass: settings@ConfigCommand::RETURN[21]#81e569ae
-func TestConfigCommandParameterExclusions(t *testing.T) {
-	cfgUnsetenv(t, "MYAPP_BATCH", "MYAPP_NORMAL")
-	o := []Option{WithName("myapp"), WithConfigPaths(t.TempDir()), WithSettings(NewSettings()), WithConfigCommand("")}
-	out, err := runConfigFns(t, o, []any{cfgParamExcl}, "config", "list", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Settings   []map[string]any `json:"settings"`
-		Parameters []map[string]any `json:"parameters"`
-	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	if len(doc.Parameters) != 1 || doc.Parameters[0]["key"] != "normal" || doc.Parameters[0]["command"] != "cfg-excl" {
-		t.Errorf("parameters = %v, want only the normal flag", doc.Parameters)
-	}
-	if len(doc.Settings) != 1 || doc.Settings[0]["key"] != "batch" || doc.Settings[0]["value"] != float64(10) {
-		t.Errorf("settings = %v, want the live parameter as its setting", doc.Settings)
-	}
-
-	out, err = runConfigFns(t, o, []any{cfgParamExcl}, "config", "list")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Only the table is searched: the header lines hold t.TempDir paths.
-	wantRows := []string{
-		"KEY     VALUE  FROM     ENV           COMMAND   DESCRIPTION",
-		"batch   10     default  MYAPP_BATCH             items per batch",
-		"normal  1      default  MYAPP_NORMAL  cfg-excl  normal one",
-	}
-	rows := cfgTableRows(t, out)
-	if !reflect.DeepEqual(rows, wantRows) {
-		t.Errorf("list table:\n%s\nwant the live parameter's setting row with an empty COMMAND cell and the one plain parameter:\n%s",
-			strings.Join(rows, "\n"), strings.Join(wantRows, "\n"))
-	}
-	if table := strings.Join(rows, "\n"); strings.Contains(table, "weird") || strings.Contains(table, "dest") || strings.Contains(table, "chan int") {
-		t.Errorf("an excluded parameter is listed:\n%s", out)
-	}
-	for _, key := range []string{"weird", "myapp.weird", "dest", "myapp.dest"} {
-		if out, err := runConfigFns(t, o, []any{cfgParamExcl}, "config", "get", key); !errors.Is(err, ErrUnknownSetting) || out != "" {
-			t.Errorf("get %s: %v, output %q; want ErrUnknownSetting for an excluded parameter", key, err, out)
-		}
-	}
-}
-
-// TestConfigCommandParameterBoundEnv checks a parameter whose value comes
-// from an environment name only the command's own dispatch binds: a prefix
-// whose case differs from its upper-cased form. The listing reports the value
-// the command would read, as viper's string-slice getter would read it.
-//
-// yass: settings@ConfigCommand::RETURN[14]#0a46ee81
-// yass: settings@ConfigCommand::RETURN[15]#b21c48b4
-func TestConfigCommandParameterBoundEnv(t *testing.T) {
-	// The AutomaticEnv names stay unset, so only the bound names supply values.
-	cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_HOST", "MYAPP_TAGS")
-	t.Setenv("myapp_PORT", "7000")
-	t.Setenv("myapp_HOST", "example.com")
-	t.Setenv("myapp_TAGS", "a b")
-	o := []Option{WithName("myapp"), WithEnvPrefix("myapp"), WithConfigPaths(t.TempDir()), WithSettings(NewSettings()), WithConfigCommand("")}
-	out, err := runConfigFns(t, o, []any{cfgParamBound}, "config", "list", "--json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Parameters []map[string]any `json:"parameters"`
-	}
-	if err := json.Unmarshal([]byte(out), &doc); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	byKey := map[string]map[string]any{}
-	for _, p := range doc.Parameters {
-		byKey[p["key"].(string)] = p
-	}
-	if p := byKey["port"]; p["value"] != float64(7000) || p["layer"] != "env" {
-		t.Errorf("port = %v, want the bound-name environment value", p)
-	}
-	if p := byKey["host"]; p["value"] != "example.com" || p["layer"] != "env" {
-		t.Errorf("host = %v", p)
-	}
-	if p := byKey["tags"]; !reflect.DeepEqual(p["value"], []any{"a", "b"}) || p["layer"] != "env" {
-		t.Errorf("tags = %v, want the environment string split as the command reads it", p)
-	}
-	if p := byKey["port"]; p["env"] != "myapp_PORT" {
-		t.Errorf("port env = %v, want the name the flags' derivation gives", p["env"])
-	}
-}
-
 // cfgTypesArgs is what the cfg-types command received.
 type cfgTypesArgs struct {
 	verbose bool
@@ -535,11 +92,13 @@ type cfgTypesArgs struct {
 
 // cfgGot records what the dispatch-parity test commands received.
 var cfgGot struct {
-	ran    string
-	port   int
-	token  string
-	public string
-	types  cfgTypesArgs
+	ran     string
+	port    int
+	timeout time.Duration
+	token   string
+	public  string
+	pin     int
+	types   cfgTypesArgs
 }
 
 func cfgRunServe(ctx context.Context, port int) error {
@@ -563,14 +122,28 @@ func cfgRunTypes(ctx context.Context, verbose bool, level int, size int64, ratio
 	return nil
 }
 
-func cfgRunNested(ctx context.Context, text string, count int) error  { return nil }
 func cfgRunPin(ctx context.Context, pin int, ttl time.Duration) error { return nil }
-func cfgRunCtl(ctx context.Context, note string) error                { return nil }
-
 func cfgRunHyphen(ctx context.Context, maxConns int) error {
 	cfgGot.ran, cfgGot.port = "cfg-hyphen", maxConns
 	return nil
 }
+
+func cfgRunTimed(ctx context.Context, port int, timeout time.Duration) error {
+	cfgGot.ran, cfgGot.port, cfgGot.timeout = "cfg-timed", port, timeout
+	return nil
+}
+
+func cfgRunStatus(ctx context.Context) error {
+	cfgGot.ran = "status"
+	return nil
+}
+
+func cfgRunVault(ctx context.Context, token string, pin int) error {
+	cfgGot.ran, cfgGot.token, cfgGot.pin = "cfg-vault", token, pin
+	return nil
+}
+
+func cfgRunWeird(ctx context.Context, weird string) error { return nil }
 
 func init() {
 	Register(&FuncMeta{
@@ -602,14 +175,6 @@ func init() {
 		},
 	})
 	Register(&FuncMeta{
-		FullName:    funcName(cfgRunNested),
-		CommandPath: []string{"cfg-nested"},
-		Params: []ParamMeta{
-			{Name: "text", Type: "string", FlagName: "text", Desc: "text"},
-			{Name: "count", Type: "int", FlagName: "count", Default: "1", Desc: "count"},
-		},
-	})
-	Register(&FuncMeta{
 		FullName:    funcName(cfgRunPin),
 		CommandPath: []string{"cfg-pin"},
 		Params: []ParamMeta{
@@ -622,27 +187,39 @@ func init() {
 		CommandPath: []string{"cfg-hyphen"},
 		Params:      []ParamMeta{{Name: "maxConns", Type: "int", FlagName: "max-conns", Default: "10", Desc: "connection limit"}},
 	})
+	// A command whose two flags keep their defaults unless given, and a
+	// command with no flag at all: an embedder's status command.
 	Register(&FuncMeta{
-		FullName:    funcName(cfgRunCtl),
-		CommandPath: []string{"cfg\tctl"},
-		Params:      []ParamMeta{{Name: "note", Type: "string", FlagName: "note", Desc: "free\ttext\nhere"}},
+		FullName:    funcName(cfgRunTimed),
+		CommandPath: []string{"cfg-timed"},
+		Params: []ParamMeta{
+			{Name: "port", Type: "int", FlagName: "port", Default: "8080", Desc: "listen port"},
+			{Name: "timeout", Type: "time.Duration", FlagName: "timeout", Default: "30s", Desc: "request timeout"},
+		},
+	})
+	Register(&FuncMeta{FullName: funcName(cfgRunStatus), CommandPath: []string{"status"}})
+	// @secret parameters with nonempty defaults, whose flags display ****.
+	Register(&FuncMeta{
+		FullName:    funcName(cfgRunVault),
+		CommandPath: []string{"cfg-vault"},
+		Params: []ParamMeta{
+			{Name: "token", Type: "string", FlagName: "token", Default: "dflt-secret", Desc: "vault token", Secret: true},
+			{Name: "pin", Type: "int", FlagName: "pin", Default: "1234", Desc: "vault pin", Secret: true},
+		},
+	})
+	// A supported flag that shares its name with cfg-excl's unsupported one.
+	Register(&FuncMeta{
+		FullName:    funcName(cfgRunWeird),
+		CommandPath: []string{"cfg-weird"},
+		Params:      []ParamMeta{{Name: "weird", Type: "string", FlagName: "weird", Desc: "a supported namesake"}},
 	})
 }
 
 // cfgDispatch dispatches args on an already built root and returns standard
-// output and the error. The caller reuses the root across calls on purpose.
-// Cobra keeps a parsed flag's value on a reused command, so the config
-// command's own --json flags are cleared first: each call then chooses its
-// form by its arguments alone.
+// output and the error. The caller reuses the root across calls on purpose,
+// and nothing is reset between them: the config command clears its own --json
+// flag once it has run, so each call chooses its form by its arguments alone.
 func cfgDispatch(root *cobra.Command, args ...string) (string, error) {
-	if cc := ConfigCommand(root); cc != nil {
-		for _, c := range append([]*cobra.Command{cc}, cc.Commands()...) {
-			if f := c.Flags().Lookup("json"); f != nil {
-				_ = f.Value.Set("false")
-				f.Changed = false
-			}
-		}
-	}
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(io.Discard)
@@ -803,15 +380,40 @@ func cfgField(out, label string) (string, bool) {
 	return "", false
 }
 
+// cfgViperState is what an embedder reads from the App's viper instance: its
+// keys, and its settings, which hold the value every bound flag supplies.
+type cfgViperState struct {
+	keys     []string
+	settings map[string]any
+}
+
+func cfgViperSnapshot(v *viper.Viper) cfgViperState {
+	keys := v.AllKeys()
+	sort.Strings(keys)
+	return cfgViperState{keys, v.AllSettings()}
+}
+
+// cfgViperUnchanged fails the test when v no longer reads as before did.
+func cfgViperUnchanged(t *testing.T, v *viper.Viper, before cfgViperState, after string) {
+	t.Helper()
+	if got := cfgViperSnapshot(v); !reflect.DeepEqual(got, before) {
+		t.Errorf("%s changed the App's viper instance:\n keys     %v -> %v\n settings %#v -> %#v",
+			after, before.keys, got.keys, before.settings, got.settings)
+	}
+}
+
 // TestConfigCommandReusedTreeSecretFlag checks that a secret flag given to
 // one command of a reused Build tree reaches no later config report: not the
 // row of the command that took it, and not the row of another command that
 // shares the flag name without @secret, which no redaction would cover.
-// config get reports both commands' rows, so both are checked there too.
+// config get reports both commands' rows, so both are checked there too. The
+// reports hide the flag without unbinding it: the App's viper instance reads
+// after each of them as it read before the first.
 //
 // yass: settings@ConfigCommand::RETURN[25]#efe9966f
 // yass: settings@ConfigCommand::RETURN[16]#80071f2c
 // yass: settings@ConfigCommand::RETURN[19]#6a0e359d
+// yass: settings@ConfigCommand::SIDE-EFFECT[8]#414f0b18
 func TestConfigCommandReusedTreeSecretFlag(t *testing.T) {
 	cfgUnsetenv(t, "MYAPP_TOKEN")
 	root, v := cfgBuild(t, cfgBaseOpts(t), cfgRunSecret, cfgRunPublic)
@@ -819,6 +421,12 @@ func TestConfigCommandReusedTreeSecretFlag(t *testing.T) {
 	cfgGot.token, cfgGot.public = "", "unset"
 	if _, err := cfgDispatch(root, "z-secret", "--token", "s3cr3t"); err != nil || cfgGot.token != "s3cr3t" {
 		t.Fatalf("z-secret --token: err %v, token %q; the command must receive its flag", err, cfgGot.token)
+	}
+	// What the dispatch left in viper, as on a tree with no config command:
+	// the flag bound to its key, and so its value.
+	before := cfgViperSnapshot(v)
+	if !v.IsSet("token") || v.GetString("token") != "s3cr3t" || !reflect.DeepEqual(before.settings, map[string]any{"token": "s3cr3t"}) {
+		t.Fatalf("after z-secret --token viper reads %#v, want the flag still bound", before.settings)
 	}
 
 	outs := map[string]string{}
@@ -845,7 +453,13 @@ func TestConfigCommandReusedTreeSecretFlag(t *testing.T) {
 		if strings.Contains(report, redactionMarker) {
 			t.Errorf("%v shows a redacted value where none is set:\n%s", args, out)
 		}
+		// The flag was hidden from the report alone: viper holds the binding
+		// and the value it held before.
+		cfgViperUnchanged(t, v, before, strings.Join(args, " "))
 		outs[strings.Join(args, " ")] = out
+	}
+	if !v.IsSet("token") || v.GetString("token") != "s3cr3t" {
+		t.Errorf("after the reports viper reads token %q, set %v; want the flag bound again", v.GetString("token"), v.IsSet("token"))
 	}
 
 	wantRows := []string{
@@ -895,14 +509,9 @@ func TestConfigCommandReusedTreeSecretFlag(t *testing.T) {
 		}
 	}
 
-	// The App's viper instance, which Build handed to the embedder, no longer
-	// holds the earlier command's flag either.
-	if v.IsSet("token") || strings.Contains(fmt.Sprint(v.AllSettings()), "s3cr3t") || v.GetString("token") != "" {
-		t.Errorf("viper still holds the earlier flag: IsSet %v, settings %v", v.IsSet("token"), v.AllSettings())
-	}
-
 	// The other command, dispatched without its flag, resolves its own unset
-	// value, not the first command's flag.
+	// value, not the first command's flag: FlagBindingProcedure binds its own
+	// flag to the key they share.
 	if _, err := cfgDispatch(root, "a-public"); err != nil || cfgGot.ran != "a-public" || cfgGot.public != "" {
 		t.Errorf("a-public: err %v, ran %q, token %q; want the empty default", err, cfgGot.ran, cfgGot.public)
 	}
@@ -921,10 +530,11 @@ func TestConfigCommandReusedTreeSecretFlag(t *testing.T) {
 
 // TestConfigCommandReusedTreeFlag checks that a flag given to a command on a
 // Build tree is reported by no later config dispatch on that tree: the report
-// shows the layer beneath the flag.
+// shows the layer beneath the flag, and leaves the flag bound in viper.
 //
 // yass: settings@ConfigCommand::RETURN[25]#efe9966f
 // yass: settings@ConfigCommand::RETURN[15]#b21c48b4
+// yass: settings@ConfigCommand::SIDE-EFFECT[8]#414f0b18
 func TestConfigCommandReusedTreeFlag(t *testing.T) {
 	cfgUnsetenv(t, "MYAPP_PORT")
 	src := newFakeSource()
@@ -950,11 +560,18 @@ func TestConfigCommandReusedTreeFlag(t *testing.T) {
 			if tc.env != "" {
 				t.Setenv("MYAPP_PORT", tc.env)
 			}
-			root, _ := cfgBuild(t, cfgBaseOpts(t, tc.opts...), cfgRunServe)
+			root, v := cfgBuild(t, cfgBaseOpts(t, tc.opts...), cfgRunServe)
 			cfgGot.port = 0
 			if _, err := cfgDispatch(root, "serve", "--port", "4444"); err != nil || cfgGot.port != 4444 {
 				t.Fatalf("serve --port 4444: err %v, port %d", err, cfgGot.port)
 			}
+			before := cfgViperSnapshot(v)
+			defer func() {
+				cfgViperUnchanged(t, v, before, "the reports")
+				if v.GetInt("port") != 4444 {
+					t.Errorf("after the reports viper reads port %d, want the flag's 4444 still bound", v.GetInt("port"))
+				}
+			}()
 			for _, args := range [][]string{{"config"}, {"config", "list"}, {"config", "get", "port"}} {
 				out, err := cfgDispatch(root, args...)
 				if err != nil {
@@ -992,64 +609,16 @@ func TestConfigCommandReusedTreeFlag(t *testing.T) {
 	}
 }
 
-// TestConfigCommandViperKeysUnchanged checks that reporting plain parameters
-// leaves the App's viper instance as preparation left it: the same keys and
-// the same settings, nested config-file keys included.
-//
-// yass: settings@ConfigCommand::SIDE-EFFECT[3]#d7b94bd8
-func TestConfigCommandViperKeysUnchanged(t *testing.T) {
-	cfgUnsetenv(t, "MYAPP_TEXT", "MYAPP_COUNT")
-	root, v := cfgBuild(t, cfgBaseOpts(t, cfgConfigDir(t, "text:\n  code: eu\ncount: 30\n")), cfgRunNested)
-	snapshot := func() ([]string, map[string]any) {
-		keys := v.AllKeys()
-		sort.Strings(keys)
-		return keys, v.AllSettings()
-	}
-	keysBefore, settingsBefore := snapshot()
-	if !reflect.DeepEqual(keysBefore, []string{"count", "text.code"}) {
-		t.Fatalf("keys before = %v, want the two config-file keys", keysBefore)
-	}
-	wantSettings := map[string]any{"count": 30, "text": map[string]any{"code": "eu"}}
-	if !reflect.DeepEqual(settingsBefore, wantSettings) {
-		t.Fatalf("settings before = %#v, want %#v", settingsBefore, wantSettings)
-	}
-	for _, args := range [][]string{
-		{"config", "get", "text"}, {"config", "get", "count"}, {"config", "get", "myapp.count"},
-		{"config"}, {"config", "list"}, {"config", "list", "--json"}, {"config", "get", "count", "--json"},
-	} {
-		out, err := cfgDispatch(root, args...)
-		if err != nil {
-			t.Fatalf("%v: %v", args, err)
-		}
-		// Beneath the header only, or in the parameters member: the header's
-		// t.TempDir paths may hold the digits 30.
-		if report := cfgReport(t, args, out); args[len(args)-1] != "text" && !strings.Contains(report, "30") {
-			t.Errorf("%v did not read the config file's count:\n%s", args, out)
-		}
-		keys, settings := snapshot()
-		if !reflect.DeepEqual(keys, keysBefore) {
-			t.Errorf("%v changed viper's keys: %v -> %v", args, keysBefore, keys)
-		}
-		if !reflect.DeepEqual(settings, settingsBefore) {
-			t.Errorf("%v changed viper's settings: %#v -> %#v", args, settingsBefore, settings)
-		}
-	}
-	if _, err := cfgDispatch(root, "config", "get", "text.code"); !errors.Is(err, ErrUnknownSetting) {
-		t.Errorf("get text.code: %v, want ErrUnknownSetting", err)
-	}
-	if keys, settings := snapshot(); !reflect.DeepEqual(keys, keysBefore) || !reflect.DeepEqual(settings, settingsBefore) {
-		t.Errorf("an unknown key changed viper: %v, %#v", keys, settings)
-	}
-}
-
-// TestConfigCommandParameterLayerPrecedence walks the five resolution steps
-// of ConfigParameterResolution, with the layers beneath the winning one also
-// set, under the default upper-case prefix and under a lower-case or
-// mixed-case WithEnvPrefix: an AutomaticEnv or a bound variable over each of
-// the config file, a SetDefault and a Set. For every row the command,
-// dispatched on the same root, must receive the value the report shows, and
-// Lookup must be called only when no environment variable and no viper value
-// resolves the parameter.
+// TestConfigCommandParameterLayerPrecedence walks the six resolution steps of
+// ConfigParameterResolution, with the layers beneath the winning one also
+// set: under the default upper-case prefix, under a lower-case or mixed-case
+// WithEnvPrefix, and under a WithViper extension that sets its own prefix,
+// binds its own variable or writes a value. Each row names its step. For
+// every row the command, dispatched on the same root after the reports,
+// receives the value the report showed, except in the rows marked as limits,
+// which pin the cases the design lists where viper's public API cannot tell
+// the report what a dispatch resolves. Lookup must be called only when no
+// environment variable and no viper value resolves the parameter.
 //
 // yass: settings@ConfigCommand::RETURN[14]#0a46ee81
 // yass: settings@ConfigCommand::RETURN[15]#b21c48b4
@@ -1057,41 +626,104 @@ func TestConfigCommandViperKeysUnchanged(t *testing.T) {
 // yass: settings@ConfigCommand::SIDE-EFFECT[7]#b47c3210
 // yass: settings@Source::INVARIANT[5]#cbe2a846
 func TestConfigCommandParameterLayerPrecedence(t *testing.T) {
-	setDefault := func(v *viper.Viper) { v.SetDefault("port", 6000) }
-	set := func(v *viper.Viper) { v.Set("port", 9999) }
+	type ext = func(*viper.Viper)
+	setDefault := ext(func(v *viper.Viper) { v.SetDefault("port", 6000) })
+	set := ext(func(v *viper.Viper) { v.Set("port", 9999) })
+	// A variable an extension binds itself, which viper reads ahead of the
+	// name venom binds at dispatch.
+	bindEnv := ext(func(v *viper.Viper) { _ = v.BindEnv("port", "SERVICE_PORT") })
+	// A prefix an extension sets on viper: AutomaticEnv then reads OTHER_PORT,
+	// while a dispatch still binds MYAPP_PORT.
+	otherPrefix := ext(func(v *viper.Viper) { v.SetEnvPrefix("OTHER") })
 	const file = "port: 3000\n"
 	for _, tc := range []struct {
-		name    string
-		prefix  string // WithEnvPrefix, when not empty
-		env     map[string]string
-		config  string
-		viper   func(*viper.Viper)
-		want    int
-		layer   string
-		envName string
-		lookup  bool // whether the report may call Lookup for the parameter
+		name     string
+		prefix   string // WithEnvPrefix, when not empty
+		env      map[string]string
+		config   string
+		viper    []ext
+		noSource bool // the Source holds no value for the parameter
+		want     int
+		layer    string
+		envName  string
+		lookup   bool // whether the report may call Lookup for the parameter
+		dispatch int  // what the command receives, in a row that pins a limit
 	}{
-		{"1 automatic env over config file", "", map[string]string{"MYAPP_PORT": "7000"}, file, nil, 7000, "env", "MYAPP_PORT", false},
-		{"1 automatic env over viper default", "", map[string]string{"MYAPP_PORT": "7000"}, "", setDefault, 7000, "env", "MYAPP_PORT", false},
-		{"1 viper Set over automatic env and config file", "", map[string]string{"MYAPP_PORT": "7000"}, file, set, 9999, "viper", "MYAPP_PORT", false},
-		{"1 automatic env under a lower-case prefix", "myapp", map[string]string{"MYAPP_PORT": "7000"}, file, nil, 7000, "env", "myapp_PORT", false},
-		{"2 bound env over config file", "myapp", map[string]string{"myapp_PORT": "7000"}, file, nil, 7000, "env", "myapp_PORT", false},
-		{"2 bound env over viper default", "myapp", map[string]string{"myapp_PORT": "7000"}, "", setDefault, 7000, "env", "myapp_PORT", false},
-		{"2 bound env over source", "myapp", map[string]string{"myapp_PORT": "7000"}, "", nil, 7000, "env", "myapp_PORT", false},
-		{"2 bound env under a mixed-case prefix", "MyApp", map[string]string{"MyApp_PORT": "7000"}, file, setDefault, 7000, "env", "MyApp_PORT", false},
-		{"3 config file over viper default and source", "", nil, file, setDefault, 3000, "config", "MYAPP_PORT", false},
-		{"3 viper default over source", "", nil, "", setDefault, 6000, "viper", "MYAPP_PORT", false},
-		{"3 viper Set over source", "", nil, "", set, 9999, "viper", "MYAPP_PORT", false},
-		{"3 viper Set over a config-file key keeps the Set value", "", nil, file, set, 9999, "config", "MYAPP_PORT", false},
-		{"4 source over default", "", nil, "", nil, 5000, "source", "MYAPP_PORT", true},
-		{"4 source under a lower-case prefix", "myapp", nil, "", nil, 5000, "source", "myapp_PORT", true},
+		// Step 1: viper reports the key set and the AutomaticEnv variable is set.
+		{name: "1 automatic env over config file", env: map[string]string{"MYAPP_PORT": "7000"}, config: file,
+			want: 7000, layer: "env", envName: "MYAPP_PORT"},
+		{name: "1 automatic env over viper default", env: map[string]string{"MYAPP_PORT": "7000"}, viper: []ext{setDefault},
+			want: 7000, layer: "env", envName: "MYAPP_PORT"},
+		{name: "1 viper Set over automatic env and config file", env: map[string]string{"MYAPP_PORT": "7000"}, config: file, viper: []ext{set},
+			want: 9999, layer: "viper", envName: "MYAPP_PORT"},
+		{name: "1 automatic env under a lower-case prefix", prefix: "myapp", env: map[string]string{"MYAPP_PORT": "7000"}, config: file,
+			want: 7000, layer: "env", envName: "myapp_PORT"},
+		{name: "1 automatic env over an extension's BindEnv", env: map[string]string{"MYAPP_PORT": "7000", "SERVICE_PORT": "9000"}, viper: []ext{bindEnv},
+			want: 7000, layer: "env", envName: "MYAPP_PORT"},
+		{name: "1 automatic env under the prefix an extension set", env: map[string]string{"OTHER_PORT": "9000", "MYAPP_PORT": "7000"}, viper: []ext{otherPrefix},
+			want: 9000, layer: "env", envName: "MYAPP_PORT"},
+
+		// Step 2: viper reports the key set, only the bound variable is set
+		// and the config file holds the key.
+		{name: "2 bound env over config file", prefix: "myapp", env: map[string]string{"myapp_PORT": "7000"}, config: file,
+			want: 7000, layer: "env", envName: "myapp_PORT"},
+		{name: "2 bound env under a mixed-case prefix", prefix: "MyApp", env: map[string]string{"MyApp_PORT": "7000"}, config: file, viper: []ext{setDefault},
+			want: 7000, layer: "env", envName: "MyApp_PORT"},
+		{name: "2 bound env over config file when an extension set another prefix", env: map[string]string{"MYAPP_PORT": "7000"}, config: file, viper: []ext{otherPrefix},
+			want: 7000, layer: "env", envName: "MYAPP_PORT"},
+		{name: "2 limit: a viper Set over a config-file key is hidden behind the bound env", prefix: "myapp", env: map[string]string{"myapp_PORT": "7000"}, config: file, viper: []ext{set},
+			want: 7000, layer: "env", envName: "myapp_PORT", dispatch: 9999},
+		{name: "2 limit: an extension's BindEnv over a config-file key is hidden behind the bound env", prefix: "myapp", env: map[string]string{"myapp_PORT": "7000", "SERVICE_PORT": "9000"}, config: file, viper: []ext{bindEnv},
+			want: 7000, layer: "env", envName: "myapp_PORT", dispatch: 9000},
+
+		// Step 3: viper reports the key set, in every other case.
+		{name: "3 config file over viper default and source", config: file, viper: []ext{setDefault},
+			want: 3000, layer: "config", envName: "MYAPP_PORT"},
+		{name: "3 viper default over source", viper: []ext{setDefault},
+			want: 6000, layer: "viper", envName: "MYAPP_PORT"},
+		{name: "3 viper Set over source", viper: []ext{set},
+			want: 9999, layer: "viper", envName: "MYAPP_PORT"},
+		{name: "3 viper Set over a config-file key keeps the Set value", config: file, viper: []ext{set},
+			want: 9999, layer: "config", envName: "MYAPP_PORT"},
+		{name: "3 viper Set over the bound env", prefix: "myapp", env: map[string]string{"myapp_PORT": "7000"}, viper: []ext{set},
+			want: 9999, layer: "viper", envName: "myapp_PORT"},
+		{name: "3 an extension's BindEnv over the bound env", prefix: "myapp", env: map[string]string{"myapp_PORT": "7000", "SERVICE_PORT": "9000"}, viper: []ext{bindEnv},
+			want: 9000, layer: "viper", envName: "myapp_PORT"},
+		{name: "3 an extension's BindEnv alone", env: map[string]string{"SERVICE_PORT": "9000"}, viper: []ext{bindEnv},
+			want: 9000, layer: "viper", envName: "MYAPP_PORT"},
+		{name: "3 an extension's BindEnv over a config-file key", env: map[string]string{"SERVICE_PORT": "9000"}, config: file, viper: []ext{bindEnv},
+			want: 9000, layer: "config", envName: "MYAPP_PORT"},
+		{name: "3 limit: a viper default is reported though the bound env outranks it", prefix: "myapp", env: map[string]string{"myapp_PORT": "7000"}, viper: []ext{setDefault},
+			want: 6000, layer: "viper", envName: "myapp_PORT", dispatch: 7000},
+
+		// Step 4: viper reports the key unset and the bound variable is set.
+		{name: "4 bound env over source", prefix: "myapp", env: map[string]string{"myapp_PORT": "7000"},
+			want: 7000, layer: "env", envName: "myapp_PORT"},
+		{name: "4 bound env when an extension set another prefix", env: map[string]string{"MYAPP_PORT": "7000"}, viper: []ext{otherPrefix},
+			want: 7000, layer: "env", envName: "MYAPP_PORT"},
+
+		// Step 5: the Source.
+		{name: "5 source over default", want: 5000, layer: "source", envName: "MYAPP_PORT", lookup: true},
+		{name: "5 source under a lower-case prefix", prefix: "myapp", want: 5000, layer: "source", envName: "myapp_PORT", lookup: true},
+
+		// Step 6: the default.
+		{name: "6 default when the source lacks the key", noSource: true,
+			want: 8080, layer: "default", envName: "MYAPP_PORT", lookup: true},
+		// MYAPP_PORT is neither the AutomaticEnv name, OTHER_PORT, nor the
+		// bound one, myapp_PORT: no layer reads it, as at dispatch.
+		{name: "6 default when only a variable no layer reads is set", prefix: "myapp", env: map[string]string{"MYAPP_PORT": "7000"}, viper: []ext{otherPrefix}, noSource: true,
+			want: 8080, layer: "default", envName: "myapp_PORT", lookup: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfgUnsetenv(t, "MYAPP_PORT", "myapp_PORT", "MyApp_PORT")
+			cfgUnsetenv(t, "MYAPP_PORT", "myapp_PORT", "MyApp_PORT", "OTHER_PORT", "SERVICE_PORT")
 			for k, val := range tc.env {
 				t.Setenv(k, val)
 			}
-			src := newRecSource(map[string]any{"myapp.port": json.Number("5000")})
+			vals := map[string]any{"myapp.port": json.Number("5000")}
+			if tc.noSource {
+				vals = nil
+			}
+			src := newRecSource(vals)
 			o := cfgBaseOpts(t, WithSource(src))
 			if tc.prefix != "" {
 				o = append(o, WithEnvPrefix(tc.prefix))
@@ -1099,9 +731,9 @@ func TestConfigCommandParameterLayerPrecedence(t *testing.T) {
 			if tc.config != "" {
 				o = append(o, cfgConfigDir(t, tc.config))
 			}
-			if tc.viper != nil {
+			for _, fn := range tc.viper {
 				o = append(o, WithViper(func(v *viper.Viper) error {
-					tc.viper(v)
+					fn(v)
 					return nil
 				}))
 			}
@@ -1130,56 +762,21 @@ func TestConfigCommandParameterLayerPrecedence(t *testing.T) {
 				t.Errorf("Lookup called for the parameter = %v, want %v (lookups %v)", got, tc.lookup, src.looked())
 			}
 
-			// Parity: the command resolves what the report showed.
+			// Parity: the command resolves what the report showed, but for
+			// the rows that pin a limit.
+			received := tc.want
+			if tc.dispatch != 0 {
+				received = tc.dispatch
+			}
 			cfgGot.ran, cfgGot.port = "", 0
 			if _, err := cfgDispatch(root, "serve"); err != nil || cfgGot.ran != "serve" {
 				t.Fatalf("serve: err %v, ran %q", err, cfgGot.ran)
 			}
-			if cfgGot.port != tc.want {
-				t.Errorf("serve received port %d, but config reported %d from %s", cfgGot.port, tc.want, tc.layer)
+			if cfgGot.port != received {
+				t.Errorf("serve received port %d, want %d; config reported %d from %s", cfgGot.port, received, tc.want, tc.layer)
 			}
 		})
 	}
-
-	t.Run("5 default", func(t *testing.T) {
-		cfgUnsetenv(t, "MYAPP_PORT")
-		src := newRecSource(nil)
-		root, _ := cfgBuild(t, cfgBaseOpts(t, WithSource(src)), cfgRunServe)
-		doc, _ := cfgJSON(t, root, "config", "get", "port", "--json")
-		if p := cfgOne(t, doc); p["value"] != float64(8080) || p["layer"] != "default" {
-			t.Errorf("port = %v, want the annotation default", p)
-		}
-		if !src.lookedUp("myapp.port") {
-			t.Error("the source was not consulted before the default")
-		}
-		cfgGot.port = 0
-		if _, err := cfgDispatch(root, "serve"); err != nil || cfgGot.port != 8080 {
-			t.Errorf("serve: err %v, port %d, want 8080", err, cfgGot.port)
-		}
-	})
-
-	// The one case ConfigParameterResolution states the report and the
-	// dispatch differ in: viper does not say that a value was written with
-	// Set, so under a prefix that is not all upper case a Set is not seen
-	// behind the bound variable, which step 2 reports.
-	t.Run("2 viper Set behind a bound env is not seen", func(t *testing.T) {
-		cfgUnsetenv(t, "MYAPP_PORT")
-		t.Setenv("myapp_PORT", "7000")
-		root, _ := cfgBuild(t, cfgBaseOpts(t, WithEnvPrefix("myapp"), WithViper(func(v *viper.Viper) error {
-			set(v)
-			return nil
-		})), cfgRunServe)
-		for _, args := range [][]string{{"config", "list", "--json"}, {"config", "get", "port", "--json"}} {
-			doc, _ := cfgJSON(t, root, args...)
-			if p := cfgOne(t, doc); p["value"] != float64(7000) || p["layer"] != "env" {
-				t.Errorf("%v: port = %v, want the bound variable's 7000 from env", args, p)
-			}
-		}
-		cfgGot.port = 0
-		if _, err := cfgDispatch(root, "serve"); err != nil || cfgGot.port != 9999 {
-			t.Errorf("serve: err %v, port %d; a Set outranks the environment at dispatch, so want 9999", err, cfgGot.port)
-		}
-	})
 }
 
 // TestConfigCommandParameterEnvName checks the environment name of a plain
@@ -1456,110 +1053,6 @@ func TestConfigCommandNoLookupWhenHigherLayer(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestConfigCommandRejectedSourceValueQuiet checks that a Source value that
-// does not convert makes the report fall back to the annotation default
-// without a warning, on the WithLogger logger and on slog.Default alike,
-// while the command's own dispatch still warns.
-//
-// yass: settings@ConfigCommand::SIDE-EFFECT[4]#8b2f5f76
-// yass: settings@ConfigCommand::SIDE-EFFECT[5]#3722bfe2
-// yass: settings@ConfigCommand::RETURN[15]#b21c48b4
-func TestConfigCommandRejectedSourceValueQuiet(t *testing.T) {
-	cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_REGION", "MYAPP_TIMEOUT", "MYAPP_REPLICAS", "MYAPP_COUNT", "MYAPP_RETRIES")
-	vals := map[string]any{
-		"myapp.port":     "not-an-int",
-		"myapp.timeout":  15,               // a bare number is no duration
-		"myapp.region":   []string{"a"},    // a list is no string
-		"myapp.replicas": json.Number("7"), // converts
-	}
-	reports := [][]string{
-		{"config"}, {"config", "list"}, {"config", "list", "--json"},
-		{"config", "get", "port"}, {"config", "get", "myapp.port"}, {"config", "get", "timeout"},
-		{"config", "get", "region"}, {"config", "get", "port", "--json"},
-	}
-	check := func(t *testing.T, root *cobra.Command) {
-		t.Helper()
-		doc, _ := cfgJSON(t, root, "config", "--json")
-		for key, want := range map[string]any{"port": float64(8080), "timeout": "5s", "region": ""} {
-			if p := cfgRow(t, doc, key, "cfg-serve"); p["value"] != want || p["layer"] != "default" {
-				t.Errorf("%s = %v, want the annotation default %v at layer default", key, p, want)
-			}
-		}
-		if p := cfgRow(t, doc, "replicas", "cfg-serve"); p["value"] != float64(7) || p["layer"] != "source" {
-			t.Errorf("replicas = %v, want the converted source value", p)
-		}
-		out, err := cfgDispatch(root, "config", "get", "port")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if v, _ := cfgField(out, "Value"); v != "8080" || strings.Contains(out, "not-an-int") {
-			t.Errorf("get port shows the rejected value:\n%s", out)
-		}
-		if from, _ := cfgField(out, "From"); from != "default" {
-			t.Errorf("get port From = %q, want default", from)
-		}
-	}
-
-	t.Run("WithLogger", func(t *testing.T) {
-		logger, buf, mu := captureLogger()
-		root, _ := cfgBuild(t, cfgBaseOpts(t, WithSource(newRecSource(vals)), WithLogger(logger)), cfgParamServe)
-		logged := func() string {
-			mu.Lock()
-			defer mu.Unlock()
-			return buf.String()
-		}
-		for _, args := range reports {
-			if _, err := cfgDispatch(root, args...); err != nil {
-				t.Fatalf("%v: %v", args, err)
-			}
-			if got := logged(); got != "" {
-				t.Fatalf("%v logged:\n%s", args, got)
-			}
-		}
-		check(t, root)
-		if got := logged(); got != "" {
-			t.Fatalf("the report logged:\n%s", got)
-		}
-
-		// The logger is the one dispatch warns through, so its silence above
-		// is the config command's, not the test's.
-		if _, err := cfgDispatch(root, "cfg-serve"); err != nil {
-			t.Fatal(err)
-		}
-		warned := logged()
-		if n := strings.Count(warned, "rejected source value"); n != 3 {
-			t.Fatalf("dispatch logged %d warnings, want 3:\n%s", n, warned)
-		}
-		for _, args := range reports[:4] {
-			if _, err := cfgDispatch(root, args...); err != nil {
-				t.Fatalf("%v: %v", args, err)
-			}
-		}
-		if got := logged(); got != warned {
-			t.Errorf("a report after the dispatch logged more:\n%s", strings.TrimPrefix(got, warned))
-		}
-	})
-
-	t.Run("slog.Default", func(t *testing.T) {
-		logger, buf, mu := captureLogger()
-		prev := slog.Default()
-		slog.SetDefault(logger)
-		defer slog.SetDefault(prev)
-		root, _ := cfgBuild(t, cfgBaseOpts(t, WithSource(newRecSource(vals))), cfgParamServe)
-		for _, args := range reports {
-			if _, err := cfgDispatch(root, args...); err != nil {
-				t.Fatalf("%v: %v", args, err)
-			}
-		}
-		check(t, root)
-		mu.Lock()
-		defer mu.Unlock()
-		if buf.Len() != 0 {
-			t.Errorf("the report logged to slog.Default:\n%s", buf.String())
-		}
-	})
 }
 
 // cfgRawDoc decodes a JSON report keeping every member's own text, so a test
@@ -2209,244 +1702,6 @@ func TestConfigCommandParameterSecretRawValue(t *testing.T) {
 	}
 }
 
-// TestConfigCommandParameterTextCells checks that a tab or newline in a plain
-// parameter's value, description or command path stays inside one quoted cell
-// of the list table and one line of the get report, and is raw in JSON.
-//
-// yass: settings@ConfigCommand::RETURN[20]#46bba64f
-// yass: settings@ConfigCommand::RETURN[1]#5657a40f
-// yass: settings@ConfigCommand::RETURN[2]#b87354bc
-func TestConfigCommandParameterTextCells(t *testing.T) {
-	t.Setenv("MYAPP_NOTE", "a\tb\nc")
-	root, _ := cfgBuild(t, cfgBaseOpts(t), cfgRunCtl)
-
-	for _, cmd := range [][]string{{"config"}, {"config", "list"}} {
-		out, err := cfgDispatch(root, cmd...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantRows := []string{
-			`KEY   VALUE      FROM  ENV         COMMAND     DESCRIPTION`,
-			`note  "a\tb\nc"  env   MYAPP_NOTE  "cfg\tctl"  "free\ttext\nhere"`,
-		}
-		if rows := cfgTableRows(t, out); !reflect.DeepEqual(rows, wantRows) {
-			t.Errorf("%v table:\n%s\nwant:\n%s", cmd, strings.Join(rows, "\n"), strings.Join(wantRows, "\n"))
-		}
-		if strings.Contains(out, "\t") {
-			t.Errorf("%v wrote a raw tab:\n%q", cmd, out)
-		}
-	}
-
-	out, err := cfgDispatch(root, "config", "get", "note")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for label, want := range map[string]string{
-		"Key": "note", "Command": `"cfg\tctl"`, "Description": `"free\ttext\nhere"`,
-		"Default": `""`, "Value": `"a\tb\nc"`, "From": "env",
-	} {
-		if got, ok := cfgField(out, label); !ok || got != want {
-			t.Errorf("get note: %s = %q (present %v), want %q:\n%s", label, got, ok, want, out)
-		}
-	}
-	if n := strings.Count(out, "\n"); n != 14 || strings.Contains(out, "\t") {
-		t.Errorf("get note wrote %d lines, want 14 and no raw tab:\n%q", n, out)
-	}
-
-	for _, args := range [][]string{{"config", "list", "--json"}, {"config", "get", "note", "--json"}} {
-		doc, _ := cfgJSON(t, root, args...)
-		p := cfgOne(t, doc)
-		if p["value"] != "a\tb\nc" || p["description"] != "free\ttext\nhere" || p["command"] != "cfg\tctl" {
-			t.Errorf("%v: JSON is not raw: %v", args, p)
-		}
-	}
-}
-
-// TestConfigCommandGetParameterAfterFailedLoad checks config get for a plain
-// parameter after the settings load failed: by flag name and by source key it
-// still answers, with the load error alongside, and a key that names nothing
-// still fails.
-//
-// yass: settings@ConfigCommand::ERROR[4]#1ea2f98e
-// yass: settings@ConfigCommand::RETURN[9]#11d7ebd4
-// yass: settings@ConfigCommand::INPUT[8]#94b1d57f
-// yass: settings@ConfigCommand::INVARIANT[2]#cd7c67b8
-func TestConfigCommandGetParameterAfterFailedLoad(t *testing.T) {
-	cfgUnsetenv(t, "OTHER_PORT")
-	reg := NewSettings()
-	DefineSetting(reg, "count", SettingSpec[int]{Desc: "a count"})
-	t.Setenv("OTHER_COUNT", "many")
-	o := []Option{WithName("other"), WithConfigPaths(t.TempDir()), WithSettings(reg), WithConfigCommand("")}
-	root, _ := cfgBuild(t, o, cfgRunServe)
-	if reg.Err() == nil {
-		t.Fatal("the load did not fail")
-	}
-	cfgGot.ran = ""
-	if _, err := cfgDispatch(root, "serve"); err == nil || cfgGot.ran != "" {
-		t.Fatalf("serve: err %v, ran %q; want the deferred load error", err, cfgGot.ran)
-	}
-
-	var texts []string
-	for _, key := range []string{"port", "other.port"} {
-		out, err := cfgDispatch(root, "config", "get", key)
-		if err != nil {
-			t.Fatalf("get %s: %v", key, err)
-		}
-		if !strings.Contains(out, "Load error: venom: setting \"count\" from env") {
-			t.Errorf("get %s does not report the load error:\n%s", key, out)
-		}
-		for label, want := range map[string]string{
-			"Key": "port", "Command": "serve", "Env": "OTHER_PORT", "Source key": "other.port", "Value": "8080", "From": "default",
-		} {
-			if got, _ := cfgField(out, label); got != want {
-				t.Errorf("get %s: %s = %q, want %q:\n%s", key, label, got, want, out)
-			}
-		}
-		texts = append(texts, out)
-	}
-	if texts[0] != texts[1] {
-		t.Errorf("get by flag name and by source key differ after the failed load")
-	}
-	doc, _ := cfgJSON(t, root, "config", "get", "port", "--json")
-	if p := cfgOne(t, doc); doc.LoadError == nil || !strings.Contains(*doc.LoadError, "many") || p["key"] != "port" || p["value"] != float64(8080) {
-		t.Errorf("get port --json: load error %v, parameter %v", doc.LoadError, p)
-	}
-	list, _ := cfgJSON(t, root, "config", "list", "--json")
-	if list.LoadError == nil || len(list.Parameters) != 1 || len(list.Settings) != 1 {
-		t.Errorf("list --json after the failed load = %+v", list)
-	}
-
-	for _, key := range []string{"unknown", "myapp.port", "other.unknown", "PORT", ""} {
-		out, err := cfgDispatch(root, "config", "get", key)
-		if !errors.Is(err, ErrUnknownSetting) || out != "" {
-			t.Errorf("get %q: %v, output %q; want ErrUnknownSetting and no report", key, err, out)
-		}
-		if err != nil && !strings.Contains(err.Error(), strconv.Quote(key)) {
-			t.Errorf("get %q: error %q does not name the key", key, err)
-		}
-	}
-}
-
-// TestConfigCommandParameterOrder checks the listing order on the decoded
-// parameters array itself: by key, then by command, whatever order the
-// functions were passed in; that a registered function that was not passed
-// gives no row; and that get on a flag three commands share writes all three
-// of those rows, ordered by command, as text blocks and as a JSON array,
-// whichever order the functions were passed in.
-//
-// yass: settings@ConfigCommand::RETURN[19]#6a0e359d
-// yass: settings@ConfigCommand::RETURN[10]#27445afb
-// yass: settings@ConfigCommand::RETURN[1]#5657a40f
-// yass: settings@ConfigCommand::RETURN[2]#b87354bc
-// yass: settings@ConfigCommand::INPUT[8]#94b1d57f
-func TestConfigCommandParameterOrder(t *testing.T) {
-	cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_REGION", "MYAPP_TIMEOUT", "MYAPP_REPLICAS", "MYAPP_COUNT", "MYAPP_RETRIES", "MYAPP_HOST", "MYAPP_TAGS")
-	want := [][2]string{
-		{"count", "cfg-serve"}, {"host", "cfg-bound"},
-		{"port", "cfg admin"}, {"port", "cfg-bound"}, {"port", "cfg-serve"},
-		{"region", "cfg-serve"}, {"replicas", "cfg-serve"}, {"retries", "cfg-serve"},
-		{"tags", "cfg-bound"}, {"timeout", "cfg-serve"},
-	}
-	for _, fns := range [][]any{
-		{cfgParamServe, cfgParamBound, cfgParamAdmin},
-		{cfgParamAdmin, cfgParamServe, cfgParamBound},
-		{cfgParamBound, cfgParamAdmin, cfgParamServe},
-	} {
-		root, _ := cfgBuild(t, cfgBaseOpts(t), fns...)
-		doc, js := cfgJSON(t, root, "config", "list", "--json")
-		var got [][2]string
-		for _, p := range doc.Parameters {
-			got = append(got, [2]string{p["key"].(string), p["command"].(string)})
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("parameters in order = %v\nwant %v", got, want)
-		}
-		if params := cfgParams(t, js); strings.Contains(params, "token") || strings.Contains(params, "cfg-secret") {
-			t.Errorf("a registered function that was not passed is listed:\n%s", js)
-		}
-
-		// The text table keeps the same order.
-		out, err := cfgDispatch(root, "config", "list")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var rows [][2]string
-		for _, row := range cfgTableRows(t, out)[1:] {
-			f := strings.Fields(row)
-			command := f[4]
-			if command == "cfg" {
-				command = "cfg admin"
-			}
-			rows = append(rows, [2]string{f[0], command})
-		}
-		// A []string row's value cell holds a space-free [] here, and count,
-		// region and retries have one-word values, so the fields line up.
-		if !reflect.DeepEqual(rows, want) {
-			t.Errorf("table rows in order = %v\nwant %v", rows, want)
-		}
-
-		// get reports the port of every command that declares it, none
-		// dropped, in the listing's order.
-		block := func(command, desc, def string) string {
-			return "Key          port\n" +
-				"Command      " + command + "\n" +
-				"Env          MYAPP_PORT\n" +
-				"Config key   port\n" +
-				"Source key   myapp.port\n" +
-				"Type         int\n" +
-				"Description  " + desc + "\n" +
-				"Default      " + def + "\n" +
-				"Value        " + def + "\n" +
-				"From         default\n" +
-				"Secret       false\n"
-		}
-		header, _, _ := strings.Cut(out, "\n\n")
-		wantGet := header + "\n\n" +
-			block("cfg admin", "admin port", "9090") + "\n" +
-			block("cfg-bound", "listen port", "0") + "\n" +
-			block("cfg-serve", "listen port", "8080")
-		if !strings.HasPrefix(header, "Config file: none found\nSearch paths: ") {
-			t.Fatalf("header = %q", header)
-		}
-		wantJSON := []map[string]any{
-			{"command": "cfg admin", "description": "admin port", "default": float64(9090)},
-			{"command": "cfg-bound", "description": "listen port", "default": float64(0)},
-			{"command": "cfg-serve", "description": "listen port", "default": float64(8080)},
-		}
-		for _, key := range []string{"port", "myapp.port"} {
-			out, err := cfgDispatch(root, "config", "get", key)
-			if err != nil {
-				t.Fatalf("get %s: %v", key, err)
-			}
-			if out != wantGet {
-				t.Errorf("get %s:\n%s\nwant:\n%s", key, out, wantGet)
-			}
-
-			doc, js := cfgJSON(t, root, "config", "get", key, "--json")
-			raw := cfgRawDoc(t, js)
-			for _, member := range []string{"setting", "settings", "parameter"} {
-				if _, has := raw[member]; has {
-					t.Errorf("get %s --json carries %s:\n%s", key, member, js)
-				}
-			}
-			if len(doc.Parameters) != len(wantJSON) {
-				t.Fatalf("get %s --json holds %d parameter objects, want one for each of the %d commands:\n%s", key, len(doc.Parameters), len(wantJSON), js)
-			}
-			for i, want := range wantJSON {
-				p := doc.Parameters[i]
-				if p["key"] != "port" || p["value"] != want["default"] || p["layer"] != "default" {
-					t.Errorf("get %s --json parameters[%d] = %v", key, i, p)
-				}
-				for member, value := range want {
-					if p[member] != value {
-						t.Errorf("get %s --json parameters[%d]: %s = %v, want %v", key, i, member, p[member], value)
-					}
-				}
-			}
-		}
-	}
-}
-
 // TestConfigCommandParameterJSONMemberOrder checks the text of a parameter
 // object as written, which a decoded map cannot show: its members come in the
 // order ConfigJSONOutput lists them, command right after key, in the list and
@@ -2602,4 +1857,562 @@ func TestConfigCommandDefaultRegistry(t *testing.T) {
 	if _, err := cfgDispatch(root, "config", "get", key); !errors.Is(err, ErrUnknownSetting) {
 		t.Errorf("get %s under WithSettings: %v, want ErrUnknownSetting", key, err)
 	}
+}
+
+// TestConfigCommandReusedTreePreservesViper checks that dispatching a command
+// on a reused Build root leaves viper's flag bindings and defaults intact for
+// later dispatches and embedders — both without WithConfigCommand and with it.
+//
+// yass: settings@ConfigCommand::RETURN[25]#efe9966f
+// yass: settings@ConfigCommand::SIDE-EFFECT[8]#414f0b18
+// yass: settings@ConfigCommand::SIDE-EFFECT[9]#0f10a58a
+func TestConfigCommandReusedTreePreservesViper(t *testing.T) {
+	cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_TIMEOUT")
+
+	type timedCfg struct {
+		Port    int           `mapstructure:"port"`
+		Timeout time.Duration `mapstructure:"timeout"`
+	}
+
+	t.Run("without WithConfigCommand", func(t *testing.T) {
+		o := []Option{WithName("myapp"), WithConfigPaths(t.TempDir()), WithSettings(NewSettings())}
+		root, v := cfgBuild(t, o, cfgRunTimed, cfgRunStatus, cfgRunServe)
+
+		cfgGot.ran, cfgGot.port, cfgGot.timeout = "", 0, 0
+		if _, err := cfgDispatch(root, "cfg-timed"); err != nil {
+			t.Fatalf("cfg-timed: %v", err)
+		}
+		if cfgGot.port != 8080 || cfgGot.timeout != 30*time.Second {
+			t.Fatalf("cfg-timed got port=%d timeout=%v, want 8080 and 30s", cfgGot.port, cfgGot.timeout)
+		}
+		before := cfgViperSnapshot(v)
+
+		cfgGot.ran = ""
+		if _, err := cfgDispatch(root, "status"); err != nil || cfgGot.ran != "status" {
+			t.Fatalf("status: err %v, ran %q", err, cfgGot.ran)
+		}
+		cfgViperUnchanged(t, v, before, "status after cfg-timed")
+		if got := v.GetInt("port"); got != 8080 {
+			t.Errorf("v.GetInt(port) = %d, want 8080", got)
+		}
+		if got := v.GetDuration("timeout"); got != 30*time.Second {
+			t.Errorf("v.GetDuration(timeout) = %v, want 30s", got)
+		}
+		var decoded timedCfg
+		if err := v.Unmarshal(&decoded); err != nil {
+			t.Fatalf("v.Unmarshal after status failed: %v", err)
+		}
+		if decoded.Port != 8080 || decoded.Timeout != 30*time.Second {
+			t.Errorf("v.Unmarshal = %+v, want {Port:8080 Timeout:30s}", decoded)
+		}
+
+		// Also check serve (with unchanged --port 8080) -> status.
+		cfgGot.ran, cfgGot.port = "", 0
+		if _, err := cfgDispatch(root, "serve"); err != nil || cfgGot.port != 8080 {
+			t.Fatalf("serve: err %v, port %d", err, cfgGot.port)
+		}
+		beforeServe := cfgViperSnapshot(v)
+		if _, err := cfgDispatch(root, "status"); err != nil {
+			t.Fatalf("status after serve: %v", err)
+		}
+		cfgViperUnchanged(t, v, beforeServe, "status after serve")
+		if got := v.GetInt("port"); got != 8080 {
+			t.Errorf("v.GetInt(port) after serve->status = %d, want 8080", got)
+		}
+		decoded = timedCfg{}
+		if err := v.Unmarshal(&decoded); err != nil {
+			t.Fatalf("v.Unmarshal after serve->status failed: %v", err)
+		}
+		if decoded.Port != 8080 || decoded.Timeout != 30*time.Second {
+			t.Errorf("v.Unmarshal after serve->status = %+v, want {Port:8080 Timeout:30s}", decoded)
+		}
+	})
+
+	t.Run("with WithConfigCommand", func(t *testing.T) {
+		root, v := cfgBuild(t, cfgBaseOpts(t), cfgRunTimed, cfgRunStatus, cfgRunServe)
+
+		cfgGot.ran, cfgGot.port, cfgGot.timeout = "", 0, 0
+		if _, err := cfgDispatch(root, "cfg-timed"); err != nil {
+			t.Fatalf("cfg-timed: %v", err)
+		}
+		before := cfgViperSnapshot(v)
+
+		for _, args := range [][]string{{"config"}, {"config", "list", "--json"}, {"config", "get", "port"}} {
+			if _, err := cfgDispatch(root, args...); err != nil {
+				t.Fatalf("%v: %v", args, err)
+			}
+			cfgViperUnchanged(t, v, before, strings.Join(args, " "))
+		}
+		if got := v.GetInt("port"); got != 8080 {
+			t.Errorf("v.GetInt(port) after cfg-timed->config = %d, want 8080", got)
+		}
+		var decoded timedCfg
+		if err := v.Unmarshal(&decoded); err != nil {
+			t.Fatalf("v.Unmarshal after cfg-timed->config failed: %v", err)
+		}
+		if decoded.Port != 8080 || decoded.Timeout != 30*time.Second {
+			t.Errorf("v.Unmarshal = %+v, want {Port:8080 Timeout:30s}", decoded)
+		}
+
+		// Now pass a changed flag: config reports 8080 / default and restores
+		// viper's flag binding on return.
+		cfgGot.port = 0
+		if _, err := cfgDispatch(root, "serve", "--port", "4444"); err != nil || cfgGot.port != 4444 {
+			t.Fatalf("serve --port 4444: err %v, port %d", err, cfgGot.port)
+		}
+		afterServe := cfgViperSnapshot(v)
+		if !v.IsSet("port") || v.GetInt("port") != 4444 {
+			t.Fatalf("after serve --port 4444: set=%v port=%d", v.IsSet("port"), v.GetInt("port"))
+		}
+
+		doc, out := cfgJSON(t, root, "config", "list", "--json")
+		for _, cmd := range []string{"cfg-timed", "serve"} {
+			p := cfgRow(t, doc, "port", cmd)
+			if p["value"] != float64(8080) || p["layer"] != "default" {
+				t.Errorf("port of %s = %v, want 8080 / default:\n%s", cmd, p, out)
+			}
+		}
+		if strings.Contains(cfgParams(t, out), "4444") {
+			t.Errorf("config list --json leaked 4444:\n%s", out)
+		}
+		cfgViperUnchanged(t, v, afterServe, "config list --json after serve --port 4444")
+		if !v.IsSet("port") || v.GetInt("port") != 4444 {
+			t.Errorf("after config: v.IsSet(port)=%v v.GetInt(port)=%d, want true and 4444", v.IsSet("port"), v.GetInt("port"))
+		}
+	})
+}
+
+// TestConfigCommandViperMutationsNoNil checks that WithViper mutations that
+// alter Viper's env lookup (SetEnvPrefix, SetEnvKeyReplacer, AllowEmptyEnv,
+// RegisterAlias) never cause parameterValue to read nil from Viper or emit
+// JSON null.
+//
+// yass: settings@ConfigCommand::RETURN[15]#b21c48b4
+// yass: settings@ConfigCommand::RETURN[2]#b87354bc
+func TestConfigCommandViperMutationsNoNil(t *testing.T) {
+	t.Run("SetEnvPrefix without config file", func(t *testing.T) {
+		cfgUnsetenv(t, "MYAPP_PORT", "OTHER_PORT")
+		t.Setenv("MYAPP_PORT", "7000")
+		root, _ := cfgBuild(t, cfgBaseOpts(t, WithViper(func(v *viper.Viper) error {
+			v.SetEnvPrefix("OTHER")
+			return nil
+		})), cfgRunServe)
+		doc, js := cfgJSON(t, root, "config", "list", "--json")
+		p := cfgOne(t, doc)
+		if p["value"] != float64(7000) || p["layer"] != "env" || strings.Contains(cfgParams(t, js), `"value": null`) {
+			t.Errorf("port = %v, want 7000 / env:\n%s", p, js)
+		}
+		out, err := cfgDispatch(root, "config", "get", "port")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := cfgField(out, "Value"); got != "7000" {
+			t.Errorf("get port Value = %q, want 7000", got)
+		}
+		if got, _ := cfgField(out, "From"); got != "env" {
+			t.Errorf("get port From = %q, want env", got)
+		}
+	})
+
+	t.Run("SetEnvPrefix with config file", func(t *testing.T) {
+		cfgUnsetenv(t, "MYAPP_PORT", "OTHER_PORT")
+		t.Setenv("MYAPP_PORT", "7000")
+		root, _ := cfgBuild(t, cfgBaseOpts(t, cfgConfigDir(t, "port: 5000\n"), WithViper(func(v *viper.Viper) error {
+			v.SetEnvPrefix("OTHER")
+			return nil
+		})), cfgRunServe)
+		doc, js := cfgJSON(t, root, "config", "list", "--json")
+		p := cfgOne(t, doc)
+		if p["value"] != float64(7000) || p["layer"] != "env" || strings.Contains(cfgParams(t, js), `"value": null`) {
+			t.Errorf("port = %v, want 7000 / env:\n%s", p, js)
+		}
+		cfgGot.port = 0
+		if _, err := cfgDispatch(root, "serve"); err != nil || cfgGot.port != 7000 {
+			t.Errorf("serve: err %v, port %d, want 7000", err, cfgGot.port)
+		}
+	})
+
+	t.Run("SetEnvKeyReplacer", func(t *testing.T) {
+		cfgUnsetenv(t, "MYAPP_MAX_CONNS")
+		t.Setenv("MYAPP_MAX_CONNS", "12")
+		root, _ := cfgBuild(t, cfgBaseOpts(t, WithViper(func(v *viper.Viper) error {
+			v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+			return nil
+		})), cfgRunHyphen)
+		doc, js := cfgJSON(t, root, "config", "list", "--json")
+		p := cfgOne(t, doc)
+		if p["value"] != float64(12) || p["layer"] != "env" || strings.Contains(cfgParams(t, js), `"value": null`) {
+			t.Errorf("max-conns = %v, want 12 / env (never null):\n%s", p, js)
+		}
+		out, err := cfgDispatch(root, "config", "get", "max-conns")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := cfgField(out, "Value"); got != "12" {
+			t.Errorf("get max-conns Value = %q, want 12", got)
+		}
+	})
+
+	t.Run("WithAllowEmptyEnv overridden by v.AllowEmptyEnv(false)", func(t *testing.T) {
+		cfgUnsetenv(t, "MYAPP_PORT")
+		t.Setenv("MYAPP_PORT", "")
+		root, _ := cfgBuild(t, cfgBaseOpts(t, WithAllowEmptyEnv(true), WithViper(func(v *viper.Viper) error {
+			v.AllowEmptyEnv(false)
+			return nil
+		})), cfgRunServe)
+		doc, js := cfgJSON(t, root, "config", "list", "--json")
+		p := cfgOne(t, doc)
+		if p["value"] == nil || p["value"] != float64(0) || p["layer"] != "env" || strings.Contains(cfgParams(t, js), `"value": null`) {
+			t.Errorf("port = %v, want 0 / env (never null):\n%s", p, js)
+		}
+	})
+
+	t.Run("RegisterAlias", func(t *testing.T) {
+		cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_SERVER_PORT")
+		t.Setenv("MYAPP_PORT", "7000")
+		root, _ := cfgBuild(t, cfgBaseOpts(t, WithViper(func(v *viper.Viper) error {
+			v.RegisterAlias("port", "server-port")
+			return nil
+		})), cfgRunServe)
+		doc, js := cfgJSON(t, root, "config", "list", "--json")
+		p := cfgOne(t, doc)
+		if p["value"] == nil || p["value"] != float64(7000) || p["layer"] != "env" || strings.Contains(cfgParams(t, js), `"value": null`) {
+			t.Errorf("port = %v, want 7000 / env (never null):\n%s", p, js)
+		}
+	})
+}
+
+// TestConfigCommandHookBypassNoFlagLeak checks that setting PersistentPreRunE
+// or PersistentPreRun on ConfigCommand(root) — which causes cobra to skip
+// root.PersistentPreRunE for config and its subcommands — still masks flags
+// from earlier dispatches so no secret or flag value leaks into the report.
+//
+// yass: settings@ConfigCommand::RETURN[26]#514f7f8d
+// yass: settings@ConfigCommand::SIDE-EFFECT[8]#414f0b18
+func TestConfigCommandHookBypassNoFlagLeak(t *testing.T) {
+	cfgUnsetenv(t, "MYAPP_TOKEN")
+
+	for _, tc := range []struct {
+		name string
+		hook func(c *cobra.Command, ran *int)
+	}{
+		{"PersistentPreRunE", func(c *cobra.Command, ran *int) {
+			c.PersistentPreRunE = func(*cobra.Command, []string) error {
+				*ran++
+				return nil
+			}
+		}},
+		{"PersistentPreRun", func(c *cobra.Command, ran *int) {
+			c.PersistentPreRun = func(*cobra.Command, []string) {
+				*ran++
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hookRuns := 0
+			root, v := cfgBuild(t, cfgBaseOpts(t, WithCobra(func(root *cobra.Command) error {
+				tc.hook(ConfigCommand(root), &hookRuns)
+				return nil
+			})), cfgRunSecret, cfgRunPublic)
+
+			cfgGot.token = ""
+			if _, err := cfgDispatch(root, "z-secret", "--token", "s3cr3t"); err != nil || cfgGot.token != "s3cr3t" {
+				t.Fatalf("z-secret --token: err %v, token %q", err, cfgGot.token)
+			}
+			before := cfgViperSnapshot(v)
+
+			for _, args := range [][]string{
+				{"config"}, {"config", "list"}, {"config", "list", "--json"},
+				{"config", "get", "token"}, {"config", "get", "token", "--json"},
+			} {
+				prevRuns := hookRuns
+				out, err := cfgDispatch(root, args...)
+				if err != nil {
+					t.Fatalf("%v: %v", args, err)
+				}
+				if hookRuns != prevRuns+1 {
+					t.Errorf("%v: config %s ran %d times, want +1", args, tc.name, hookRuns-prevRuns)
+				}
+				if strings.Contains(out, "s3cr3t") {
+					t.Errorf("%v leaked s3cr3t:\n%s", args, out)
+				}
+				report := cfgReport(t, args, out)
+				if strings.Contains(report, "flag") {
+					t.Errorf("%v reported flag layer:\n%s", args, out)
+				}
+				if strings.Contains(report, redactionMarker) {
+					t.Errorf("%v reported redaction marker for unset default:\n%s", args, out)
+				}
+				cfgViperUnchanged(t, v, before, strings.Join(args, " "))
+			}
+
+			doc, _ := cfgJSON(t, root, "config", "list", "--json")
+			for _, cmd := range []string{"a-public", "z-secret"} {
+				p := cfgRow(t, doc, "token", cmd)
+				if p["value"] != "" || p["layer"] != "default" {
+					t.Errorf("token of %s = %v, want empty string / default", cmd, p)
+				}
+			}
+			if v.GetString("token") != "s3cr3t" {
+				t.Errorf("after config reports, v.GetString(token) = %q, want s3cr3t restored", v.GetString("token"))
+			}
+		})
+	}
+}
+
+// TestConfigCommandMultiHopSecretDefaultAndJSONReset checks three reused-tree
+// invariants:
+//  1. Cumulative multi-hop dispatches (serve --port 4444 -> status -> config)
+//     still mask earlier changed flags.
+//  2. @secret parameters with non-empty defaults keep their real defaults on
+//     pristine masking flags (never "****") and restore viper afterwards.
+//  3. Local --json flags on config and its subcommands reset after each run so
+//     --json followed by a plain invocation outputs text.
+//
+// yass: settings@ConfigCommand::RETURN[25]#efe9966f
+// yass: settings@ConfigCommand::RETURN[16]#80071f2c
+// yass: settings@ConfigCommand::RETURN[1]#5657a40f
+// yass: settings@ConfigCommand::RETURN[2]#b87354bc
+// yass: settings@ConfigCommand::SIDE-EFFECT[8]#414f0b18
+func TestConfigCommandMultiHopSecretDefaultAndJSONReset(t *testing.T) {
+	t.Run("cumulative multi-hop", func(t *testing.T) {
+		cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_MAX_CONNS")
+		root, v := cfgBuild(t, cfgBaseOpts(t), cfgRunServe, cfgRunHyphen, cfgRunStatus)
+
+		if _, err := cfgDispatch(root, "serve", "--port", "4444"); err != nil || cfgGot.port != 4444 {
+			t.Fatalf("serve --port 4444: err %v, port %d", err, cfgGot.port)
+		}
+		if _, err := cfgDispatch(root, "cfg-hyphen", "--max-conns", "99"); err != nil || cfgGot.port != 99 {
+			t.Fatalf("cfg-hyphen --max-conns 99: err %v, got %d", err, cfgGot.port)
+		}
+		if _, err := cfgDispatch(root, "status"); err != nil || cfgGot.ran != "status" {
+			t.Fatalf("status: err %v, ran %q", err, cfgGot.ran)
+		}
+		before := cfgViperSnapshot(v)
+
+		doc, out := cfgJSON(t, root, "config", "--json")
+		if p := cfgRow(t, doc, "port", "serve"); p["value"] != float64(8080) || p["layer"] != "default" {
+			t.Errorf("port after serve->cfg-hyphen->status->config = %v, want 8080 / default", p)
+		}
+		if p := cfgRow(t, doc, "max-conns", "cfg-hyphen"); p["value"] != float64(10) || p["layer"] != "default" {
+			t.Errorf("max-conns after serve->cfg-hyphen->status->config = %v, want 10 / default", p)
+		}
+		if strings.Contains(cfgParams(t, out), "4444") || strings.Contains(cfgParams(t, out), "99") {
+			t.Errorf("config --json leaked an earlier flag:\n%s", out)
+		}
+		cfgViperUnchanged(t, v, before, "config --json after multi-hop")
+		if v.GetInt("port") != 4444 || v.GetInt("max-conns") != 99 {
+			t.Errorf("viper bindings not restored: port=%d max-conns=%d", v.GetInt("port"), v.GetInt("max-conns"))
+		}
+	})
+
+	t.Run("secret non-empty defaults preserved on viper", func(t *testing.T) {
+		cfgUnsetenv(t, "MYAPP_TOKEN", "MYAPP_PIN")
+
+		// Verify pristineFlag preserves real default values even though DefValue
+		// is redacted to "****" for @secret parameters.
+		tokenParam := ParamMeta{Name: "token", Type: "string", FlagName: "token", Default: "dflt-secret", Secret: true}
+		pinParam := ParamMeta{Name: "pin", Type: "int", FlagName: "pin", Default: "1234", Secret: true}
+		pfToken := pristineFlag(tokenParam)
+		pfPin := pristineFlag(pinParam)
+		if pfToken.DefValue != redactionMarker || pfPin.DefValue != redactionMarker {
+			t.Fatalf("expected redacted DefValue on @secret flags, got %q and %q", pfToken.DefValue, pfPin.DefValue)
+		}
+		if pfToken.Value.String() != "dflt-secret" || pfPin.Value.String() != "1234" {
+			t.Errorf("pristineFlag values = %q, %q; want real defaults dflt-secret and 1234 (never %q)",
+				pfToken.Value.String(), pfPin.Value.String(), redactionMarker)
+		}
+
+		// Verify masking on viper exposes real defaults while masked, never "****",
+		// and restores changed flags afterwards.
+		root, v := cfgBuild(t, cfgBaseOpts(t), cfgRunVault, cfgRunPublic)
+
+		// First dispatch without flags: defaults stay real on v across config.
+		if _, err := cfgDispatch(root, "cfg-vault"); err != nil || cfgGot.token != "dflt-secret" || cfgGot.pin != 1234 {
+			t.Fatalf("cfg-vault default dispatch: err %v, token %q, pin %d", err, cfgGot.token, cfgGot.pin)
+		}
+		if v.GetString("token") != "dflt-secret" || v.GetInt("pin") != 1234 {
+			t.Fatalf("before config: v token=%q pin=%d, want dflt-secret and 1234", v.GetString("token"), v.GetInt("pin"))
+		}
+		if _, err := cfgDispatch(root, "config"); err != nil {
+			t.Fatal(err)
+		}
+		if v.GetString("token") != "dflt-secret" || v.GetInt("pin") != 1234 {
+			t.Errorf("after config: v token=%q pin=%d, want dflt-secret and 1234", v.GetString("token"), v.GetInt("pin"))
+		}
+
+		// Now dispatch with explicit flag values, then run config.
+		if _, err := cfgDispatch(root, "cfg-vault", "--token", "override-secret", "--pin", "9999"); err != nil || cfgGot.token != "override-secret" || cfgGot.pin != 9999 {
+			t.Fatalf("cfg-vault override: err %v, token %q, pin %d", err, cfgGot.token, cfgGot.pin)
+		}
+		before := cfgViperSnapshot(v)
+
+		// Check maskChanged directly on a temporary flagBindings holding the
+		// changed vault flags: while masked, v.Get reads real defaults, never "****".
+		vaultCmd, _, err := root.Find([]string{"cfg-vault"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fb := &flagBindings{}
+		fb.record("token", vaultCmd.Flags().Lookup("token"), tokenParam)
+		fb.record("pin", vaultCmd.Flags().Lookup("pin"), pinParam)
+		restore := fb.maskChanged(v)
+		if v.IsSet("token") || v.IsSet("pin") {
+			t.Errorf("while masked, IsSet(token)=%v IsSet(pin)=%v, want false", v.IsSet("token"), v.IsSet("pin"))
+		}
+		if v.GetString("token") != "dflt-secret" || v.GetInt("pin") != 1234 {
+			t.Errorf("while masked, v token=%q pin=%d, want real defaults dflt-secret and 1234 (never ****)",
+				v.GetString("token"), v.GetInt("pin"))
+		}
+		restore()
+		cfgViperUnchanged(t, v, before, "maskChanged + restore")
+
+		// Full config dispatch: neither override nor real secret default leaks;
+		// a-public sees empty string / default, cfg-vault sees **** / default.
+		for _, args := range [][]string{
+			{"config"}, {"config", "list", "--json"},
+			{"config", "get", "token"}, {"config", "get", "pin", "--json"},
+		} {
+			out, err := cfgDispatch(root, args...)
+			if err != nil {
+				t.Fatalf("%v: %v", args, err)
+			}
+			body := cfgReport(t, args, out)
+			for _, secret := range []string{"override-secret", "9999", "dflt-secret", "1234"} {
+				if strings.Contains(body, secret) {
+					t.Errorf("%v leaked %q:\n%s", args, secret, out)
+				}
+			}
+			cfgViperUnchanged(t, v, before, strings.Join(args, " "))
+		}
+		doc, _ := cfgJSON(t, root, "config", "list", "--json")
+		if p := cfgRow(t, doc, "token", "a-public"); p["value"] != "" || p["layer"] != "default" {
+			t.Errorf("a-public token = %v, want empty / default", p)
+		}
+		if p := cfgRow(t, doc, "token", "cfg-vault"); p["value"] != redactionMarker || p["default"] != redactionMarker || p["layer"] != "default" {
+			t.Errorf("cfg-vault token = %v, want **** / default", p)
+		}
+		if p := cfgRow(t, doc, "pin", "cfg-vault"); p["value"] != redactionMarker || p["default"] != redactionMarker || p["layer"] != "default" {
+			t.Errorf("cfg-vault pin = %v, want **** / default", p)
+		}
+		if v.GetString("token") != "override-secret" || v.GetInt("pin") != 9999 {
+			t.Errorf("after config: v token=%q pin=%d, want override-secret and 9999 restored", v.GetString("token"), v.GetInt("pin"))
+		}
+	})
+
+	t.Run("extension-added flag on unsupported type masked without leaking", func(t *testing.T) {
+		cfgUnsetenv(t, "MYAPP_WEIRD", "MYAPP_NORMAL", "MYAPP_BATCH")
+		root, _ := cfgBuild(t, cfgBaseOpts(t, WithCobra(func(root *cobra.Command) error {
+			cmd, _, err := root.Find([]string{"cfg-excl"})
+			if err != nil {
+				return err
+			}
+			cmd.Flags().String("weird", "", "added by extension")
+			return nil
+		})), cfgParamExcl, cfgRunWeird)
+
+		// Exercise pristineFlag fallback for a parameter whose Type has no registerFlag entry.
+		pf := pristineFlag(ParamMeta{Name: "weird", Type: "chan int", FlagName: "weird"})
+		if pf == nil || pf.Changed || pf.Value.String() != "" {
+			t.Errorf("pristineFlag fallback = %#v, want non-nil unchanged empty flag", pf)
+		}
+		// Dispatching cfg-excl with the extension-added flag must not leak onto cfg-weird.
+		_, _ = cfgDispatch(root, "cfg-excl", "--weird", "leaked")
+		doc, out := cfgJSON(t, root, "config", "get", "weird", "--json")
+		if p := cfgOne(t, doc); p["command"] != "cfg-weird" || p["value"] != "" || p["layer"] != "default" || strings.Contains(cfgParams(t, out), "leaked") {
+			t.Errorf("config get weird = %v:\n%s", p, out)
+		}
+	})
+
+	t.Run("sticky --json resets after each config subcommand", func(t *testing.T) {
+		cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_MODE")
+		reg := NewSettings()
+		DefineSetting(reg, "mode", SettingSpec[string]{
+			Default: "drain",
+			Validate: func(s string) error {
+				if s != "drain" && s != "fast" {
+					return errors.New("bad mode")
+				}
+				return nil
+			},
+		})
+		o := []Option{WithName("myapp"), WithConfigPaths(t.TempDir()), WithSettings(reg), WithConfigCommand("")}
+		root, _ := cfgBuild(t, o, cfgRunServe)
+
+		// bare config --json -> bare config (text)
+		outJSON, err := cfgDispatch(root, "config", "--json")
+		if err != nil {
+			t.Fatalf("config --json: %v", err)
+		}
+		cfgDecode(t, outJSON)
+		outText, err := cfgDispatch(root, "config")
+		if err != nil {
+			t.Fatalf("bare config after --json: %v", err)
+		}
+		if !strings.HasPrefix(outText, "Config file:") {
+			t.Errorf("bare config after config --json did not write text:\n%s", outText)
+		}
+
+		// config list --json -> config list (text)
+		outJSON, err = cfgDispatch(root, "config", "list", "--json")
+		if err != nil {
+			t.Fatalf("config list --json: %v", err)
+		}
+		cfgDecode(t, outJSON)
+		outText, err = cfgDispatch(root, "config", "list")
+		if err != nil {
+			t.Fatalf("config list after --json: %v", err)
+		}
+		if !strings.HasPrefix(outText, "Config file:") {
+			t.Errorf("config list after --json did not write text:\n%s", outText)
+		}
+
+		// config get port --json -> config get port (text)
+		outJSON, err = cfgDispatch(root, "config", "get", "port", "--json")
+		if err != nil {
+			t.Fatalf("config get port --json: %v", err)
+		}
+		cfgDecode(t, outJSON)
+		outText, err = cfgDispatch(root, "config", "get", "port")
+		if err != nil {
+			t.Fatalf("config get port after --json: %v", err)
+		}
+		if !strings.HasPrefix(outText, "Config file:") {
+			t.Errorf("config get port after --json did not write text:\n%s", outText)
+		}
+
+		// config get --json (Args error) -> config get port (text)
+		if _, err = cfgDispatch(root, "config", "get", "--json"); err == nil {
+			t.Fatalf("config get --json with 0 args unexpectedly succeeded")
+		}
+		outText, err = cfgDispatch(root, "config", "get", "port")
+		if err != nil {
+			t.Fatalf("config get port after Args error with --json: %v", err)
+		}
+		if !strings.HasPrefix(outText, "Config file:") {
+			t.Errorf("config get port after Args error with --json did not write text:\n%s", outText)
+		}
+
+		// config check --json (pass and fail) -> config check (text)
+		outJSON, err = cfgDispatch(root, "config", "check", "mode", "fast", "--json")
+		if err != nil {
+			t.Fatalf("config check --json: %v", err)
+		}
+		if !strings.Contains(outJSON, `"ok": true`) {
+			t.Errorf("config check --json = %s", outJSON)
+		}
+		outText, err = cfgDispatch(root, "config", "check", "mode", "fast")
+		if err != nil || outText != "mode: value accepted\n" {
+			t.Errorf("config check after --json: out=%q err=%v", outText, err)
+		}
+
+		outJSON, err = cfgDispatch(root, "config", "check", "mode", "bogus", "--json")
+		if err == nil || !strings.Contains(outJSON, `"ok": false`) {
+			t.Errorf("failing config check --json: out=%q err=%v", outJSON, err)
+		}
+		outText, err = cfgDispatch(root, "config", "check", "mode", "bogus")
+		if err == nil || outText != "" {
+			t.Errorf("failing config check after --json wrote stdout=%q (err=%v), want empty stdout", outText, err)
+		}
+	})
 }

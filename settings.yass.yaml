@@ -387,6 +387,9 @@ RETURN:
 - WHEN: an earlier dispatch on the same prepared command tree was given a command-line flag
   MUST-NOT: report a value taken from that flag, or the flag layer, for any plain parameter, including a parameter of another command that shares the flag name
   USES: ConfigParameterResolution
+- WHEN: an earlier dispatch on the same prepared command tree was given a command-line flag and an extension set a persistent pre-run hook on the built-in config command, so cobra does not run the root PersistentPreRunE for it
+  MUST-NOT: report a value taken from that flag, or the flag layer, for any plain parameter
+  USES: ConfigParameterResolution
 - USES: parameters@FlagValueResolution
 - USES: runtime@FlagBindingProcedure
 - USES: parameters@ParameterSourceKey
@@ -437,6 +440,11 @@ SIDE-EFFECT:
 - WHEN: an environment variable or the App's viper instance supplies a plain parameter's value
   MUST-NOT: call Lookup for that parameter
   USES: ConfigParameterResolution
+- MUST: leave the flag bindings and values of the App's viper instance as they were when the config command began
+  USES: ConfigParameterResolution
+- WHEN: cobra dispatches a command that is neither the config command nor a descendant of it, including in an App without WithConfigCommand
+  MUST-NOT: change a flag binding or a value of the App's viper instance beyond what FlagBindingProcedure binds for the executing command
+  USES: runtime@FlagBindingProcedure
 INVARIANT:
 - MUST: provide ConfigCommand(root *cobra.Command) *cobra.Command, returning the built-in config command among the root's direct children, or nil when there is none
 - WHEN: loading the registry failed during preparation and the executing command is the config command or a descendant of it, including a subcommand an extension added
@@ -800,15 +808,19 @@ design: ConfigParameterResolution
 type: algorithm
 content: |
   The value and layer of a plain parameter row are the ones its function would receive
-  if its command were dispatched now with no command-line flag, read from the
-  environment, the App's viper instance and the Source when the config command runs.
-  Two environment variables are read, as viper reads them at dispatch. The AutomaticEnv
-  name is the environment prefix, one underscore when the prefix is not empty, and the
-  config key, the whole upper-cased with every hyphen read as an underscore. The bound
-  name is the row's Env name with every hyphen read as an underscore; it differs from
-  the AutomaticEnv name only under an environment prefix that is not all upper case. A
-  variable is set when it is present and nonempty, or present and empty with
-  WithAllowEmptyEnv.
+  if its command were dispatched now, on a freshly prepared tree and with no
+  command-line flag, read from the environment, the App's viper instance and the Source
+  when the config command runs.
+  Two environment variables are read, both from the environment directly. The
+  AutomaticEnv name is the environment prefix the App's viper instance reports, one
+  underscore when that prefix is not empty, and the config key, the whole upper-cased
+  with every hyphen read as an underscore. The bound name is the row's Env name, the
+  name FlagBindingProcedure binds when the parameter's command is dispatched, with every
+  hyphen read as an underscore. The two names differ under a WithEnvPrefix that is not
+  all upper case, and when a WithViper extension called SetEnvPrefix on the viper
+  instance. A variable is set when it is present and nonempty, or present and empty with
+  WithAllowEmptyEnv. The report never binds the bound name on the App's viper instance,
+  because binding it would change that instance.
   The viper read of the config key is the read FlagValueResolution performs: viper's
   string getter for a string parameter, viper's string-slice getter for a []string
   parameter, and for every other Type the BuiltinConversions conversion of viper's raw
@@ -821,24 +833,30 @@ content: |
   value at dispatch, the value is the raw value unconverted, with the layer the step
   gives.
   Steps, the first that applies:
-    1. When the AutomaticEnv variable is set, the value is the viper read. The layer is
-       env when viper's raw value for the config key equals the variable's text, and
-       viper otherwise, never config, because only a value written with Set outranks
-       the environment.
-    2. Otherwise, when the bound variable is set, the layer is env and the value is the
-       environment read of its text, whatever the config file or a SetDefault holds for
-       the key, because the environment outranks both at dispatch. The variable is read
-       from the environment directly, because binding its name on the App's viper
-       instance would change that instance.
+    1. When viper reports the config key set and the AutomaticEnv variable is set, the
+       value is the viper read. The layer is env when viper's raw value for the config
+       key equals the variable's text, and viper otherwise, never config, because only
+       a value written with Set outranks the environment.
+    2. Otherwise, when viper reports the config key set, the bound variable is set and
+       the loaded config file contains the config key, the layer is env and the value
+       is the environment read of the bound variable's text, because the bound variable
+       outranks the config file at dispatch.
     3. Otherwise, when viper reports the config key set, the value is the viper read.
-       The layer is config when the loaded config file contains the config key, and
-       viper otherwise, a value an extension or embedder wrote with Set or SetDefault.
-    4. Otherwise, when the App has a Source, call Lookup with the source key. When ok
-       is true and the value converts by the settings BuiltinConversions entry for
-       the Type, the value is the converted value and the layer is source. A value that
-       does not convert counts as absent and logs nothing.
-    5. Otherwise the value is the default and the layer is default.
-  Lookup is called in step 4 only, so never for a parameter that steps 1 to 3 resolve.
+       The layer is env when the bound variable is set and viper's raw value equals its
+       text, otherwise config when the loaded config file contains the config key, and
+       otherwise viper, a value an extension or embedder supplied through Set,
+       SetDefault or BindEnv.
+    4. Otherwise, when the bound variable is set, the layer is env and the value is the
+       environment read of its text.
+    5. Otherwise, when the App has a Source and Lookup, called with the source key,
+       returns ok true and a value that converts by the settings BuiltinConversions
+       entry for the Type, the value is the converted value and the layer is source. A
+       value that does not convert counts as absent and logs nothing.
+    6. Otherwise the value is the default and the layer is default.
+  Viper is read for a value in steps 1 to 3 only, where it reports the config key set,
+  so no step takes a nil value from it, whatever environment prefix, key replacer,
+  empty-variable policy or alias a WithViper extension gave the viper instance.
+  Lookup is called in step 5 only, so never for a parameter that steps 1 to 4 resolve.
   The default is the value the parameter's registered flag defaults to, its default
   annotation converted by the ParameterTypes flag_default entry for the Type.
   A []string default or value that holds no element is an empty non-nil slice, shown as
@@ -846,22 +864,54 @@ content: |
   annotation text, and a value for which viper's string-slice getter returns nil, as it
   does for a nil slice written with Set or SetDefault and for a config-file entry it
   cannot cast to a list of strings.
-  Viper does not report which of its layers supplied a value, so a value written with
-  Set is labelled by the layer beneath it in three cases. A Set over a key the loaded
-  config file also contains, while no environment variable is set, is labelled config,
-  as for settings. A Set whose value equals the AutomaticEnv variable's text is
-  labelled env. A Set under an environment prefix that is not all upper case, while
-  only the bound variable is set, is not seen: step 2 reports env and the variable's
-  value, though the dispatched function would receive the Set value.
+  Viper has no getter for the layer that supplied a value, for a variable an extension
+  bound with BindEnv, or for its key replacer, empty-variable policy and aliases, so a
+  row differs from what a dispatch resolves in these cases:
+    Layer alone. A value written with Set is labelled env when it equals the text of
+    the variable step 1 or step 3 compares it with, and config in step 3 when the loaded
+    config file contains the key. The value of a variable a WithViper extension bound
+    with BindEnv is labelled config in step 3 when the loaded config file contains the
+    key, and viper otherwise.
+    Value, while the AutomaticEnv variable is not set and the bound variable is set.
+    When the loaded config file contains the key, step 2 reports the bound variable,
+    though the function would receive a value written with Set, or the value of a
+    variable a WithViper extension bound with BindEnv, each of which outranks the bound
+    variable. When the config file does not contain the key, step 3 reports viper's
+    value, which is the one the function receives from such a Set or variable, but it
+    also reports a value written with SetDefault, though the function would receive the
+    bound variable's value.
+    Value, after a WithViper extension called SetEnvKeyReplacer, AllowEmptyEnv or
+    RegisterAlias on the viper instance. Such a call changes which variables viper
+    reads at dispatch, while the report reads the two variables as stated above, so the
+    value the steps give, which is never nil, can be one the function does not receive.
   A command-line flag is never a layer, because the config command parses no flag of
-  another command. On a tree an earlier dispatch used, the root PersistentPreRunE
-  first replaces every flag binding its previous run made on the App's viper instance
-  with one that reports the flag unchanged and holds no value, then binds the executing
-  command's flags by FlagBindingProcedure. A flag given to an earlier command is
-  therefore reported neither as a value nor as set, for that command's parameter and
-  for a parameter of another command that shares the flag name.
-  The report writes nothing to viper or the Source and keeps nothing for a later
-  dispatch.
+  another command. On a tree an earlier dispatch used, cobra keeps a parsed flag changed
+  on its command and viper keeps the flag FlagBindingProcedure bound to a config key
+  until that key is bound again, so the flag would still supply the key. While it
+  reports plain parameters, and at no other time, the config command masks each such
+  flag: for every config key whose latest binding by FlagBindingProcedure is a flag that
+  reports changed, it binds to the key a never-parsed flag of the same parameter,
+  registered as the command's own flag is and so holding the parameter's real default,
+  including where the secret annotation redacts the default the flag displays, and it
+  binds the changed flag to the key again before the report returns. A flag given to an
+  earlier command is therefore reported neither as a value nor as set, for that
+  command's parameter and for a parameter of another command that shares the flag name,
+  however many dispatches came between, and each row is the one a freshly prepared tree
+  would report. The report masks the flags itself, so the masking does not depend on the
+  root PersistentPreRunE, which cobra does not run for the config command when an
+  extension set a persistent pre-run hook on it. A flag that does not report changed is
+  left bound. The dispatch of any other command masks and rebinds nothing, and neither
+  does an App without WithConfigCommand, so both leave the viper instance as
+  FlagBindingProcedure alone leaves it.
+  Cobra keeps a parsed flag on its command for later dispatches of that command too, so
+  on a reused tree a command dispatched again without the flag still receives the
+  earlier flag's value, which the report does not show.
+  When the report returns, the App's viper instance holds the flag bindings and values
+  it held when the config command began. Viper has no getter for the flag bound to a
+  key, so the flag bound again is the one FlagBindingProcedure bound: a flag an
+  extension or embedder itself bound to that config key afterwards is replaced by it.
+  The report sets no viper value, writes nothing to the Source and keeps nothing for a
+  later dispatch.
 ---
 design: ConfigErrors
 type: catalog
