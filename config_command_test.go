@@ -166,7 +166,9 @@ func TestConfigCommandCollision(t *testing.T) {
 	}
 }
 
-// TestConfigCommandListText checks the text header and table.
+// TestConfigCommandListText checks the text header and table. The App passes
+// no function, so the report holds no plain parameter and the table is the
+// five-column one, byte for byte, with no COMMAND column.
 //
 // yass: settings@ConfigCommand::INPUT[4]#e07d08b8
 // yass: settings@ConfigCommand::RETURN[1]#5657a40f
@@ -175,6 +177,7 @@ func TestConfigCommandCollision(t *testing.T) {
 // yass: settings@ConfigCommand::RETURN[5]#e0e6db65
 // yass: settings@ConfigCommand::RETURN[7]#80bdf3e6
 // yass: settings@ConfigCommand::RETURN[8]#aea65c84
+// yass: settings@ConfigCommand::RETURN[22]#8d567444
 // yass: settings@ConfigCommand::INVARIANT[3]#098af8a6
 func TestConfigCommandListText(t *testing.T) {
 	_, _, cfgFile, o := configTestApp(t)
@@ -188,13 +191,13 @@ func TestConfigCommandListText(t *testing.T) {
 	want := "Config file: " + cfgFile + "\n" +
 		"Search paths: " + dir + " (config name .myapp)\n" +
 		"\n" +
-		"KEY             VALUE  FROM     ENV                   COMMAND  DESCRIPTION\n" +
-		"note            \"\"     default  MYAPP_NOTE                     free text\n" +
-		"poll.interval   10s    default  MYAPP_POLL_INTERVAL            how often to poll\n" +
-		"role            host   default  MYAPP_ROLE                     process role\n" +
-		"store.password  ****   env      MYAPP_STORE_PASSWORD           store password\n" +
-		"worker.max      16     config   MYAPP_WORKER_MAX               how many workers may run at once\n" +
-		"worker.memory   1GiB   source   MYAPP_WORKER_MEMORY            memory limit of one worker\n"
+		"KEY             VALUE  FROM     ENV                   DESCRIPTION\n" +
+		"note            \"\"     default  MYAPP_NOTE            free text\n" +
+		"poll.interval   10s    default  MYAPP_POLL_INTERVAL   how often to poll\n" +
+		"role            host   default  MYAPP_ROLE            process role\n" +
+		"store.password  ****   env      MYAPP_STORE_PASSWORD  store password\n" +
+		"worker.max      16     config   MYAPP_WORKER_MAX      how many workers may run at once\n" +
+		"worker.memory   1GiB   source   MYAPP_WORKER_MEMORY   memory limit of one worker\n"
 	if out != want {
 		t.Errorf("config list:\n%s\nwant:\n%s", out, want)
 	}
@@ -538,7 +541,7 @@ func TestConfigCommandReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	stat, _ := os.Stat(cfgFile)
-	root, v, err := New(o...).Build()
+	root, v, err := New(o...).Build(cfgParamServe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,7 +550,7 @@ func TestConfigCommandReadOnly(t *testing.T) {
 	sort.Strings(keysBefore)
 	for _, args := range [][]string{
 		{"config"}, {"config", "list", "--json"}, {"config", "get", "role"},
-		{"config", "check", "role", "worker"}, {"config", "check", "worker.max", "99"},
+		{"config", "get", "port"}, {"config", "check", "role", "worker"}, {"config", "check", "worker.max", "99"},
 	} {
 		root.SetOut(io.Discard)
 		root.SetErr(io.Discard)
@@ -719,12 +722,14 @@ func TestConfigCommandSearchPaths(t *testing.T) {
 }
 
 // TestConfigCommandTextCells checks that tabs, newlines and escape bytes in a
-// value or description stay inside one quoted cell in text and raw in JSON.
+// value or description stay inside one quoted cell in text and raw in JSON,
+// in the five-column table of a report that holds no plain parameter.
 //
 // yass: settings@ConfigCommand::RETURN[1]#5657a40f
 // yass: settings@ConfigCommand::RETURN[2]#b87354bc
 // yass: settings@ConfigCommand::RETURN[3]#2b2f92e9
 // yass: settings@ConfigCommand::RETURN[13]#716fa9e8
+// yass: settings@ConfigCommand::RETURN[22]#8d567444
 func TestConfigCommandTextCells(t *testing.T) {
 	reg := NewSettings()
 	DefineSetting(reg, "note", SettingSpec[string]{Desc: "free\ttext"})
@@ -742,9 +747,9 @@ func TestConfigCommandTextCells(t *testing.T) {
 		t.Fatalf("list wrote %d table lines, want 3:\n%s", len(rows), out)
 	}
 	wantRows := []string{
-		"KEY   VALUE          FROM     ENV         COMMAND  DESCRIPTION",
-		`note  "a\tb\nc"      env      MYAPP_NOTE           "free\ttext"`,
-		`zone  "\x1b[31mred"  default  MYAPP_ZONE           plain`,
+		"KEY   VALUE          FROM     ENV         DESCRIPTION",
+		`note  "a\tb\nc"      env      MYAPP_NOTE  "free\ttext"`,
+		`zone  "\x1b[31mred"  default  MYAPP_ZONE  plain`,
 	}
 	if !reflect.DeepEqual(rows, wantRows) {
 		t.Errorf("list table:\n%s\nwant:\n%s", strings.Join(rows, "\n"), strings.Join(wantRows, "\n"))

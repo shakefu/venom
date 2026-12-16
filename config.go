@@ -63,14 +63,28 @@ func setupViper(cfg *appConfig, v *viper.Viper) error {
 	return nil
 }
 
+// unboundFlagValue takes the place of a flag an earlier dispatch bound to a
+// config key: viper has no way to remove a binding, so the key is bound to
+// this value instead, which reports the flag unchanged and holds no value.
+// The key then no longer counts as set through the flag, and the flag's
+// value, a secret included, is no longer reachable through viper. See
+// settings@ConfigParameterResolution.
+type unboundFlagValue string
+
+func (f unboundFlagValue) HasChanged() bool    { return false }
+func (f unboundFlagValue) Name() string        { return string(f) }
+func (f unboundFlagValue) ValueString() string { return "" }
+func (f unboundFlagValue) ValueType() string   { return "string" }
+
 // bindCommandFlags binds flags and env vars for the currently executing
-// command to the given viper instance. It finds the matching FuncMeta by
-// comparing command paths, then binds each parameter's flag and env var.
-func bindCommandFlags(cfg *appConfig, v *viper.Viper, cmd *cobra.Command, metas []*FuncMeta) {
+// command to the given viper instance and returns the config keys whose flags
+// it bound. It finds the matching FuncMeta by comparing command paths, then
+// binds each parameter's flag and env var.
+func bindCommandFlags(cfg *appConfig, v *viper.Viper, cmd *cobra.Command, metas []*FuncMeta) []string {
 	// Find the FuncMeta of the function the executing command runs.
 	meta := metaForCommand(cmd, metas)
 	if meta == nil {
-		return
+		return nil
 	}
 
 	// Derive env prefix.
@@ -79,15 +93,18 @@ func bindCommandFlags(cfg *appConfig, v *viper.Viper, cmd *cobra.Command, metas 
 		prefix = strings.ToUpper(strings.ReplaceAll(cfg.appName, "-", "_"))
 	}
 
+	var boundKeys []string
 	for _, p := range meta.Params {
 		configKey := flagToConfigKey(p.FlagName)
 		envVar := flagToEnvVar(prefix, p.FlagName)
 
 		if f := cmd.Flags().Lookup(p.FlagName); f != nil {
 			_ = v.BindPFlag(configKey, f)
+			boundKeys = append(boundKeys, configKey)
 		}
 		_ = v.BindEnv(configKey, envVar)
 	}
+	return boundKeys
 }
 
 // buildCommandPath returns the command names from root to cmd, excluding the

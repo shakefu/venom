@@ -100,6 +100,7 @@ func resolution46Set(values map[string]any, defaults bool) Option {
 }
 
 // yass: settings@ConfigCommand::RETURN[15]#b21c48b4
+// yass: settings@ConfigCommand::RETURN[24]#0e968305
 // yass: settings@ConfigCommand::RETURN[3]#2b2f92e9
 func TestConfigParameterResolution46Defaults(t *testing.T) {
 	for _, tc := range []struct {
@@ -163,6 +164,7 @@ func TestConfigParameterResolution46AllTypes(t *testing.T) {
 }
 
 // yass: settings@ConfigCommand::RETURN[15]#b21c48b4
+// yass: settings@ConfigCommand::SIDE-EFFECT[7]#b47c3210
 func TestConfigParameterResolution46Precedence(t *testing.T) {
 	for _, tc := range []struct {
 		name                                 string
@@ -175,7 +177,11 @@ func TestConfigParameterResolution46Precedence(t *testing.T) {
 		{"config over source", true, true, false, false, false, 30, "config"},
 		{"env over config", true, true, true, false, false, 40, "env"},
 		{"Set over env", true, false, true, true, false, 50, "viper"},
-		{"Set over config labelled config", true, true, true, true, false, 50, "config"},
+		// Only a Set outranks the environment, so with the variable set the
+		// label is viper even when the config file holds the key too.
+		{"Set over env and config", true, true, true, true, false, 50, "viper"},
+		// With no variable set viper cannot tell a Set from the config file.
+		{"Set over config labelled config", true, true, false, true, false, 50, "config"},
 		{"SetDefault over source", true, false, false, false, true, 60, "viper"},
 		{"env over SetDefault", true, false, true, false, true, 40, "env"},
 		{"config over SetDefault", true, true, false, false, true, 30, "config"},
@@ -242,7 +248,7 @@ func TestConfigParameterResolution46EnvironmentNames(t *testing.T) {
 	})
 }
 
-// yass: settings@ConfigCommand::ERROR[11]#da7dcba6
+// yass: settings@ConfigCommand::ERROR[11]#cce2126a
 // yass: settings@ConfigCommand::RETURN[15]#b21c48b4
 func TestConfigParameterResolution46InvalidViper(t *testing.T) {
 	for _, tc := range []struct {
@@ -290,7 +296,7 @@ func TestConfigParameterResolution46InvalidViper(t *testing.T) {
 	}
 }
 
-// yass: settings@ConfigCommand::ERROR[11]#da7dcba6
+// yass: settings@ConfigCommand::ERROR[11]#cce2126a
 // yass: settings@ConfigCommand::RETURN[15]#b21c48b4
 func TestConfigParameterResolution46InvalidViperText(t *testing.T) {
 	const raw = "invalid-count46"
