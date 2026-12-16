@@ -934,6 +934,79 @@ func TestSettingDefinedAfterLoad(t *testing.T) {
 	}
 }
 
+// TestSourceLookupCallSites verifies where Lookup is called from once an App
+// with the built-in config command has loaded its registry: never from
+// Setting.Get, never for a setting the config command reports, since the
+// registry already holds it, only for the plain parameters the report
+// resolves, and again for a setting only inside a change notification.
+//
+// yass: settings@Source::INVARIANT[4]#23472bde
+// yass: settings@Source::INVARIANT[5]#cbe2a846
+func TestSourceLookupCallSites(t *testing.T) {
+	cfgUnsetenv(t, "MYAPP_MODE", "MYAPP_WORKERS")
+	reg := NewSettings()
+	mode := DefineSetting(reg, "mode", SettingSpec[string]{Default: "drain"})
+	src := newRecSource(map[string]any{"myapp.mode": "fast", "myapp.workers": 9})
+	root, _, err := New(opts(t, WithSettings(reg), WithSource(src), WithConfigCommand(""))...).Build(psOther)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := src.looked(); !reflect.DeepEqual(got, []string{"myapp.mode"}) {
+		t.Fatalf("the load looked up %v, want the one setting", got)
+	}
+
+	src.reset()
+	for i := 0; i < 100; i++ {
+		if mode.Get() != "fast" {
+			t.Fatalf("Get = %q, want fast", mode.Get())
+		}
+	}
+	if got := src.looked(); len(got) > 0 {
+		t.Fatalf("Get called Lookup with %v", got)
+	}
+
+	run := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(io.Discard)
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out.String()
+	}
+	// The report is read beneath its header, which holds t.TempDir paths.
+	out := run("config", "list")
+	if got := src.looked(); !reflect.DeepEqual(got, []string{"myapp.workers"}) {
+		t.Errorf("config list lookups = %v, want only the plain parameter's key", got)
+	}
+	if body := cfgBody(t, out); !strings.Contains(body, "fast") || !strings.Contains(body, "source") {
+		t.Errorf("config list lacks the setting's source value:\n%s", out)
+	}
+	src.reset()
+	for _, key := range []string{"mode", "myapp.mode"} {
+		out := run("config", "get", key)
+		if got, _ := cfgField(cfgBody(t, out), "Value"); got != "fast" {
+			t.Errorf("config get %s: Value = %q, want fast:\n%s", key, got, out)
+		}
+	}
+	run("config", "check", "mode", "slow")
+	if got := src.looked(); len(got) > 0 {
+		t.Errorf("config get and check of a setting called Lookup with %v", got)
+	}
+
+	// A change notification is a Lookup call site; Get after it is not.
+	src.Set("myapp.mode", "slow")
+	if got := src.looked(); !reflect.DeepEqual(got, []string{"myapp.mode"}) {
+		t.Errorf("the notification looked up %v, want the changed key", got)
+	}
+	src.reset()
+	if mode.Get() != "slow" || len(src.looked()) > 0 {
+		t.Errorf("after the notification Get = %q with lookups %v", mode.Get(), src.looked())
+	}
+}
+
 // TestDefaultSettingsRegistry verifies NewSetting and LoadSettings use the
 // package default registry.
 //

@@ -28,6 +28,9 @@ INVARIANT:
 - MUST: rely on Lookup performing no network I/O and never blocking on the backing store
 - MUST: call Lookup only from inside a load, a change notification, the declaration of a setting on an already-loaded registry, the parameter resolution of an executing command, or the built-in config command's report of plain parameters, never from Get
   SEE: parameters@ParameterSource
+- WHEN: the built-in config command runs
+  MUST: call Lookup only for a plain parameter it reports whose value no environment variable and no viper value supplies
+  SEE: ConfigCommand::SIDE-EFFECT
 ---
 spec: DefineSetting
 INPUT:
@@ -372,6 +375,18 @@ RETURN:
   USES: ConfigValueFormat
 - MUST-NOT: report a flag parameter whose Type is not a ParameterTypes type, because it registers no flag and its command cannot run
   USES: parameters@ParameterTypes
+- WHEN: --json is absent and the report of bare config or config list holds no plain parameter
+  MUST-NOT: write a COMMAND column, so a report of settings alone keeps the five-column table it had before plain parameters were reported
+  USES: ConfigTextOutput
+- WHEN: --json is given to bare config or config list
+  MUST: write settings and parameters as JSON arrays, each written as [] when it holds no entry, never as null and never omitted
+  USES: ConfigJSONOutput
+- WHEN: a plain parameter's Type is []string and its default or its value holds no element
+  MUST: report that default or value as an empty non-nil slice, which --json writes as [] and never as null
+  USES: ConfigParameterResolution
+- WHEN: an earlier dispatch on the same prepared command tree was given a command-line flag
+  MUST-NOT: report a value taken from that flag, or the flag layer, for any plain parameter, including a parameter of another command that shares the flag name
+  USES: ConfigParameterResolution
 - USES: parameters@FlagValueResolution
 - USES: runtime@FlagBindingProcedure
 - USES: parameters@ParameterSourceKey
@@ -405,7 +420,7 @@ ERROR:
   USES: ConfigErrors
 - WHEN: config check is given a KEY that equals no full setting key and no setting source key SettingNaming derives under the App's configuration, including the key or source key of a plain parameter and including after a failed load
   MUST: return an error wrapping ErrUnknownSetting
-- WHEN: FlagValueResolution would reject the value viper holds for a plain parameter
+- WHEN: FlagValueResolution would reject the value an environment variable or viper holds for a plain parameter
   MUST-NOT: return an error from bare config, list or get, so the listing stays usable
   USES: ConfigParameterResolution
 SIDE-EFFECT:
@@ -416,6 +431,12 @@ SIDE-EFFECT:
 - MUST-NOT: log a plain parameter's Source value that does not convert
 - MUST-NOT: change the value a plain parameter resolves to when its command is dispatched later
   SEE: parameters@ParameterSource
+- WHEN: config get runs
+  MUST-NOT: call Lookup for a plain parameter KEY does not name
+  SEE: Source::INVARIANT
+- WHEN: an environment variable or the App's viper instance supplies a plain parameter's value
+  MUST-NOT: call Lookup for that parameter
+  USES: ConfigParameterResolution
 INVARIANT:
 - MUST: provide ConfigCommand(root *cobra.Command) *cobra.Command, returning the built-in config command among the root's direct children, or nil when there is none
 - WHEN: loading the registry failed during preparation and the executing command is the config command or a descendant of it, including a subcommand an extension added
@@ -662,12 +683,19 @@ content: |
                                  TEXT is the error text as it is, and spans several
                                  lines when the load reported several errors
   Then one empty line.
-  Bare config and list: an aligned table with the header row
+  Bare config and list: an aligned table whose columns depend on whether the report
+  holds a plain parameter. FROM is the layer.
+  When the report holds no plain parameter, the header row is
+    KEY  VALUE  FROM  ENV  DESCRIPTION
+  followed by one row per setting, sorted by key, each with those five cells; there is
+  no COMMAND column, so the report of settings alone is the table written before plain
+  parameters were reported.
+  When the report holds at least one plain parameter, the header row is
     KEY  VALUE  FROM  ENV  COMMAND  DESCRIPTION
-  and one row per setting and one row per plain parameter of each function, all sorted
-  by key and rows of equal key by command, an empty command first; FROM is the layer,
-  and COMMAND is empty for a setting, live parameters included, and the command path
-  for a plain parameter.
+  followed by one row per setting and one row per plain parameter of each function, all
+  sorted by key and rows of equal key by command, an empty command first; COMMAND is
+  empty for a setting, live parameters included, and the command path for a plain
+  parameter.
   get, when KEY names a setting: one aligned label and value per line, in this order:
     Key, Env, Config key, Source key, Type, Description, Default, Value, From, Secret
   get, when KEY names plain parameters: one block per parameter, ordered by command
@@ -694,11 +722,14 @@ content: |
     load_error    string, or null when the most recent load succeeded
     settings      array of setting objects sorted by key
     parameters    array of parameter objects sorted by key and objects of equal key by
-                  command, an empty array when there is no plain parameter
+                  command
+  settings and parameters are always JSON arrays in this object: one that holds no
+  entry is written as [], never as null and never omitted.
   get writes the same object with, in place of settings and parameters, setting, one
   setting object, when KEY names a setting, or parameters, an array of the parameter
   object of every plain parameter KEY names sorted by command, when KEY names plain
-  parameters.
+  parameters. parameters is an array there too, even when KEY names one plain
+  parameter, so no function that declares the parameter is left out.
   A setting object:
     key, env, config_key, source_key, type, description   strings
     default, value   values formatted by ConfigValueFormat
@@ -709,6 +740,10 @@ content: |
     default, value   values formatted by ConfigValueFormat
     layer            string, one of default, source, config, env or viper
     secret           boolean
+  The members of a parameter object are written in the order listed here: key, command,
+  env, config_key, source_key, type, description, default, value, layer, secret.
+  In a parameter object, a []string default or value that holds no element is written
+  as [], never as null.
   check writes one object:
     key    string, the full setting key, or KEY as given when it names no setting
     ok     boolean
@@ -765,38 +800,68 @@ design: ConfigParameterResolution
 type: algorithm
 content: |
   The value and layer of a plain parameter row are the ones its function would receive
-  if its command were dispatched now with no command-line flag, read from the App's
-  viper instance and Source when the config command runs:
-    1. Ask viper whether the config key is set, with the environment name bound as
-       FlagBindingProcedure binds it. Binding that name, as a dispatch of the
-       parameter's command does, sets no viper value. When the key is set, the value is
-       the one FlagValueResolution reads, and the layer is:
-         env when an environment variable viper reads for the key is present and its
-         text equals viper's raw value; viper reads first the AutomaticEnv name, the
-         environment prefix and the config key upper-cased, then the bound Env name,
-         each with hyphens read as underscores, and a variable is present when it is
-         nonempty, or empty with WithAllowEmptyEnv;
-         otherwise config when the loaded config file contains the config key;
-         otherwise viper, a value an extension or embedder wrote with Set or SetDefault.
-       A value written with Set over a key the config file also contains is labelled
-       config, as for settings, because viper does not report which of its layers
-       supplied a value.
-       When FlagValueResolution would reject viper's value, as it rejects text that
-       does not convert for an int, int64, float64, bool or time.Duration parameter,
-       the value is viper's raw value unconverted, with that same layer.
-    2. Otherwise, when the App has a Source, call Lookup with the source key. When ok
+  if its command were dispatched now with no command-line flag, read from the
+  environment, the App's viper instance and the Source when the config command runs.
+  Two environment variables are read, as viper reads them at dispatch. The AutomaticEnv
+  name is the environment prefix, one underscore when the prefix is not empty, and the
+  config key, the whole upper-cased with every hyphen read as an underscore. The bound
+  name is the row's Env name with every hyphen read as an underscore; it differs from
+  the AutomaticEnv name only under an environment prefix that is not all upper case. A
+  variable is set when it is present and nonempty, or present and empty with
+  WithAllowEmptyEnv.
+  The viper read of the config key is the read FlagValueResolution performs: viper's
+  string getter for a string parameter, viper's string-slice getter for a []string
+  parameter, and for every other Type the BuiltinConversions conversion of viper's raw
+  value, where raw text that is empty or all white space gives the Type's zero value.
+  The environment read of a variable's text is the value the function would receive
+  from it: the text as it is for a string parameter, the text split on runs of white
+  space for a []string parameter, and for every other Type the Type's zero value when
+  the text is empty or all white space and its BuiltinConversions conversion otherwise.
+  When the conversion in either read fails, as FlagValueResolution would reject the
+  value at dispatch, the value is the raw value unconverted, with the layer the step
+  gives.
+  Steps, the first that applies:
+    1. When the AutomaticEnv variable is set, the value is the viper read. The layer is
+       env when viper's raw value for the config key equals the variable's text, and
+       viper otherwise, never config, because only a value written with Set outranks
+       the environment.
+    2. Otherwise, when the bound variable is set, the layer is env and the value is the
+       environment read of its text, whatever the config file or a SetDefault holds for
+       the key, because the environment outranks both at dispatch. The variable is read
+       from the environment directly, because binding its name on the App's viper
+       instance would change that instance.
+    3. Otherwise, when viper reports the config key set, the value is the viper read.
+       The layer is config when the loaded config file contains the config key, and
+       viper otherwise, a value an extension or embedder wrote with Set or SetDefault.
+    4. Otherwise, when the App has a Source, call Lookup with the source key. When ok
        is true and the value converts by the settings BuiltinConversions entry for
        the Type, the value is the converted value and the layer is source. A value that
        does not convert counts as absent and logs nothing.
-    3. Otherwise the value is the default and the layer is default.
+    5. Otherwise the value is the default and the layer is default.
+  Lookup is called in step 4 only, so never for a parameter that steps 1 to 3 resolve.
   The default is the value the parameter's registered flag defaults to, its default
-  annotation converted by the ParameterTypes flag_default entry for the Type, with a
-  []string default an empty non-nil slice, shown as [] in text and in JSON.
+  annotation converted by the ParameterTypes flag_default entry for the Type.
+  A []string default or value that holds no element is an empty non-nil slice, shown as
+  [] in text and in JSON and never as null. That covers the default, whatever its
+  annotation text, and a value for which viper's string-slice getter returns nil, as it
+  does for a nil slice written with Set or SetDefault and for a config-file entry it
+  cannot cast to a list of strings.
+  Viper does not report which of its layers supplied a value, so a value written with
+  Set is labelled by the layer beneath it in three cases. A Set over a key the loaded
+  config file also contains, while no environment variable is set, is labelled config,
+  as for settings. A Set whose value equals the AutomaticEnv variable's text is
+  labelled env. A Set under an environment prefix that is not all upper case, while
+  only the bound variable is set, is not seen: step 2 reports env and the variable's
+  value, though the dispatched function would receive the Set value.
   A command-line flag is never a layer, because the config command parses no flag of
-  another command. On a tree an earlier dispatch used, a flag that dispatch parsed may
-  remain bound to the config key in viper; the value and layer reported for that
-  parameter are then unspecified.
-  Nothing is written to viper or the Source, and nothing is kept for a later dispatch.
+  another command. On a tree an earlier dispatch used, the root PersistentPreRunE
+  first replaces every flag binding its previous run made on the App's viper instance
+  with one that reports the flag unchanged and holds no value, then binds the executing
+  command's flags by FlagBindingProcedure. A flag given to an earlier command is
+  therefore reported neither as a value nor as set, for that command's parameter and
+  for a parameter of another command that shares the flag name.
+  The report writes nothing to viper or the Source and keeps nothing for a later
+  dispatch.
 ---
 design: ConfigErrors
 type: catalog
@@ -871,7 +936,11 @@ content: |
   tree must not change. It is read-only and reports settings, live parameters included,
   and the plain parameters of every function, each labelled with its command, so one
   listing shows every value the App reads from the environment, the config file and the
-  Source. It is added before WithCobra extensions run and found with ConfigCommand, so an application extends it with commands that
+  Source. The text table gains its COMMAND column only when a plain parameter is
+  reported, so an App that reports settings alone keeps the table it had before, with
+  no empty column. config get reports every function's parameter of the name it is
+  given rather than the first, because functions that share a flag name may differ in
+  default and description. It is added before WithCobra extensions run and found with ConfigCommand, so an application extends it with commands that
   write to its own store, such as a set subcommand. It is exempt from a deferred load
   error, because a user debugging a bad value needs it, and it reports that error with
   the values the registry holds instead.

@@ -19,8 +19,9 @@ type ParamMeta struct {
 	// Live marks a parameter of type *venom.Setting[T]; Type is then T. See
 	// parameters@LiveParameter.
 	Live bool
-	// Secret redacts the value in warnings, help defaults and, for a live
-	// parameter, settings reports (from @secret).
+	// Secret redacts the value in warnings, conversion error messages, help
+	// defaults, the built-in config command's default and current value and,
+	// for a live parameter, settings reports (from @secret).
 	Secret bool
 	// Index is the parameter's 1-based place among the function's non-context
 	// parameters, or zero when the metadata does not record signature order.

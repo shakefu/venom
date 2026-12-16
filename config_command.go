@@ -340,6 +340,15 @@ func (cc *configCmd) list(w io.Writer, asJSON bool) error {
 	}
 	h.writeText(w)
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	if len(params) == 0 {
+		// No plain parameter: the settings table, with no COMMAND column
+		// (settings@ConfigTextOutput).
+		fmt.Fprintln(tw, "KEY\tVALUE\tFROM\tENV\tDESCRIPTION")
+		for _, in := range infos {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", textCell(in.Key), textValue(in.Value), textCell(string(in.Layer)), textCell(in.Env), textCell(in.Desc))
+		}
+		return tw.Flush()
+	}
 	fmt.Fprintln(tw, "KEY\tVALUE\tFROM\tENV\tCOMMAND\tDESCRIPTION")
 	rows := make([]configParameterInfo, 0, len(infos)+len(params))
 	for _, in := range infos {
@@ -464,15 +473,39 @@ type configParameterInfo struct {
 	Command string
 }
 
+// configParameter is the JSON form of a plain parameter row. Its fields are
+// declared in the order settings@ConfigJSONOutput lists the members, command
+// after key, which is the order encoding/json writes them in.
 type configParameter struct {
-	configSetting
-	Command string `json:"command"`
+	Key         string `json:"key"`
+	Command     string `json:"command"`
+	Env         string `json:"env"`
+	ConfigKey   string `json:"config_key"`
+	SourceKey   string `json:"source_key"`
+	Type        string `json:"type"`
+	Description string `json:"description"`
+	Default     any    `json:"default"`
+	Value       any    `json:"value"`
+	Layer       Layer  `json:"layer"`
+	Secret      bool   `json:"secret"`
 }
 
 func configParameters(infos []configParameterInfo) []configParameter {
 	rows := make([]configParameter, 0, len(infos))
 	for _, in := range infos {
-		rows = append(rows, configParameter{configSetting: toConfigSetting(in.SettingInfo), Command: in.Command})
+		rows = append(rows, configParameter{
+			Key:         in.Key,
+			Command:     in.Command,
+			Env:         in.Env,
+			ConfigKey:   in.ConfigKey,
+			SourceKey:   in.SourceKey,
+			Type:        in.Type,
+			Description: in.Desc,
+			Default:     jsonValue(in.Default),
+			Value:       jsonValue(in.Value),
+			Layer:       in.Layer,
+			Secret:      in.Secret,
+		})
 	}
 	return rows
 }
@@ -487,7 +520,8 @@ func sortParameterInfos(infos []configParameterInfo) {
 }
 
 // parameterInfos implements settings@ConfigParameterFields and resolves only
-// the selected parameters. Full parameter keys take precedence over source keys.
+// the selected parameters, so the Source is never asked for a parameter KEY
+// does not name. Full parameter keys take precedence over source keys.
 func (cc *configCmd) parameterInfos(key string, filter bool) []configParameterInfo {
 	matchKey := false
 	if filter {
@@ -511,18 +545,16 @@ func (cc *configCmd) parameterInfos(key string, filter bool) []configParameterIn
 				continue
 			}
 			def, _ := paramDefault(p.Type, p.Default)
-			if p.Type == "[]string" {
-				def = []string{}
-			}
 			in := configParameterInfo{
 				SettingInfo: SettingInfo{
 					Key: p.FlagName, Env: flagToEnvVar(prefix, p.FlagName),
 					ConfigKey: flagToConfigKey(p.FlagName), SourceKey: sourceKey,
-					Type: p.Type, Desc: p.Desc, Default: def, Secret: p.Secret,
+					Type: p.Type, Desc: p.Desc, Default: nonNilStrings(def), Secret: p.Secret,
 				},
 				Command: strings.Join(meta.CommandPath, " "),
 			}
 			in.Value, in.Layer = cc.parameterValue(p, in.SettingInfo)
+			in.Value = nonNilStrings(in.Value)
 			b := settingBase{secret: p.Secret, typeName: p.Type}
 			in.Default, in.Value = b.redact(in.Default), b.redact(in.Value)
 			infos = append(infos, in)
@@ -532,54 +564,90 @@ func (cc *configCmd) parameterInfos(key string, filter bool) []configParameterIn
 	return infos
 }
 
-// parameterValue implements settings@ConfigParameterResolution without keeping
-// Source values, logging rejected values, or mutating the shared viper instance.
+// nonNilStrings returns an empty non-nil slice in place of a nil []string and
+// any other value as it is, so a []string default or value that holds no
+// element is reported [], and never null in JSON, whichever layer supplied it
+// (settings@ConfigParameterResolution).
+func nonNilStrings(v any) any {
+	if s, ok := v.([]string); ok && s == nil {
+		return []string{}
+	}
+	return v
+}
+
+// parameterValue implements the steps of settings@ConfigParameterResolution:
+// the value and layer the parameter's own command would resolve right now,
+// minus the flag layer, which the config command is never given. It keeps no
+// Source value, logs no rejected one and leaves the shared viper instance as
+// it is.
 func (cc *configCmd) parameterValue(p ParamMeta, in SettingInfo) (any, Layer) {
 	prefix := envPrefixFor(&cc.cfg)
-	envVal, hasEnv := viperEnvValue(prefix, in.Env, in.ConfigKey, cc.cfg.settings.allowEmptyEnv)
-	if cc.v.IsSet(in.ConfigKey) {
+	allowEmpty := cc.cfg.settings.allowEmptyEnv
+	if autoVal, hasAuto := viperAutoEnvValue(prefix, in.ConfigKey, allowEmpty); hasAuto {
+		// Step 1: viper reads the AutomaticEnv name itself, below a Set only,
+		// so its value is the environment's unless a Set replaced it.
 		raw := cc.v.Get(in.ConfigKey)
-		inCfg := cc.v.InConfig(in.ConfigKey)
-		if hasEnv && raw != any(envVal) && inCfg {
-			if _, hasAuto := viperAutoEnvValue(prefix, in.ConfigKey, cc.cfg.settings.allowEmptyEnv); !hasAuto {
-				return convertParameterEnvValue(p.Type, envVal), LayerEnv
-			}
-		}
 		layer := LayerViper
-		if hasEnv && raw == any(envVal) {
+		if raw == any(autoVal) {
 			layer = LayerEnv
-		} else if inCfg {
-			layer = LayerConfig
 		}
-		switch p.Type {
-		case "string":
-			return cc.v.GetString(in.ConfigKey), layer
-		case "[]string":
-			return cc.v.GetStringSlice(in.ConfigKey), layer
-		default:
-			if s, ok := raw.(string); ok && strings.TrimSpace(s) == "" {
-				zero, _ := zeroForType(p.Type)
-				return zero, layer
-			}
-			if value, err := paramConverter(p.Type)(raw); err == nil {
-				return value, layer
-			}
-			return raw, layer // keep a malformed value visible for diagnosis
-		}
+		return cc.viperParameterValue(p, in.ConfigKey, raw), layer
 	}
-	if hasEnv {
+	if envVal, hasBound := viperEnvValue(prefix, in.Env, in.ConfigKey, allowEmpty); hasBound {
+		// Step 2: the name a dispatch binds, which AutomaticEnv misses under
+		// a prefix that is not all upper case. At dispatch it outranks the
+		// config file and a SetDefault; it is read here without binding it.
 		return convertParameterEnvValue(p.Type, envVal), LayerEnv
 	}
+	if cc.v.IsSet(in.ConfigKey) {
+		// Step 3: the config file, or a Set or SetDefault.
+		layer := LayerViper
+		if cc.v.InConfig(in.ConfigKey) {
+			layer = LayerConfig
+		}
+		return cc.viperParameterValue(p, in.ConfigKey, cc.v.Get(in.ConfigKey)), layer
+	}
 	if src := cc.cfg.settings.source; src != nil {
+		// Step 4: Lookup is called here only, for a parameter no environment
+		// variable and no viper value resolves.
 		if raw, ok := src.Lookup(in.SourceKey); ok {
 			if value, err := paramConverter(p.Type)(raw); err == nil {
 				return value, LayerSource
 			}
+			// A rejected value counts as absent, as at dispatch, but without
+			// a warning: only dispatch warns (parameters@ParameterSource).
 		}
 	}
-	return in.Default, LayerDefault
+	return in.Default, LayerDefault // step 5
 }
 
+// viperParameterValue is the read a command performs for a parameter whose
+// config key viper holds a value for (parameters@FlagValueResolution): viper's
+// getters for string and []string, the strict conversion of raw, viper's raw
+// value, for every other type. A raw value that does not convert is returned
+// as it is, so the report stays usable while only the command itself rejects
+// the value.
+func (cc *configCmd) viperParameterValue(p ParamMeta, configKey string, raw any) any {
+	switch p.Type {
+	case "string":
+		return cc.v.GetString(configKey)
+	case "[]string":
+		return cc.v.GetStringSlice(configKey)
+	}
+	if s, ok := raw.(string); ok && strings.TrimSpace(s) == "" {
+		zero, _ := zeroForType(p.Type) // empty text, set under WithAllowEmptyEnv
+		return zero
+	}
+	if value, err := paramConverter(p.Type)(raw); err == nil {
+		return value
+	}
+	return raw // keep a malformed value visible for diagnosis
+}
+
+// convertParameterEnvValue is the value a command would receive from the text
+// of an environment variable read under its bound name: the text as it is for
+// string, split on white space as viper's string-slice getter splits it for
+// []string, and converted strictly for every other type.
 func convertParameterEnvValue(typeName, envVal string) any {
 	switch typeName {
 	case "string":

@@ -168,7 +168,8 @@ func output46Table(rows ...[]string) string {
 	return b.String()
 }
 
-// output46Header is the list table's header row.
+// output46Header is the header row of a list table that holds at least one
+// plain parameter; one that holds none has no COMMAND column.
 var output46Header = []string{"KEY", "VALUE", "FROM", "ENV", "COMMAND", "DESCRIPTION"}
 
 // output46Body returns the text report after the header's empty line.
@@ -392,6 +393,7 @@ func TestConfigParameterOutput46OrderSettingFirst(t *testing.T) {
 //
 // yass: settings@ConfigCommand::RETURN[2]#b87354bc
 // yass: settings@ConfigCommand::RETURN[10]#27445afb
+// yass: settings@ConfigCommand::RETURN[23]#73748cbf
 func TestConfigParameterOutput46EmptyParameters(t *testing.T) {
 	for name, fns := range map[string][]any{
 		"no function":                      nil,

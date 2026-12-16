@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -597,6 +598,72 @@ func TestParamSourceExecutingCommandOnly(t *testing.T) {
 	}
 	if src.subscribers() != subs {
 		t.Errorf("subscribers %d -> %d during dispatch", subs, src.subscribers())
+	}
+}
+
+// TestParamSourceConfigCommandScope: the executing-command rule binds
+// dispatch only. On one root the built-in config command's listing looks up
+// every command's plain flag parameters, never a positional argument, and
+// config get looks up only the parameters its KEY names; a command dispatched
+// afterwards still looks up nothing but its own parameters.
+//
+// yass: parameters@ParameterSource::INVARIANT[2]#aadd6b57
+// yass: settings@Source::INVARIANT[4]#23472bde
+// yass: settings@Source::INVARIANT[5]#cbe2a846
+// yass: settings@ConfigCommand::INVARIANT[4]#74deb237
+func TestParamSourceConfigCommandScope(t *testing.T) {
+	cfgUnsetenv(t, "MYAPP_PORT", "MYAPP_HOST", "MYAPP_TAGS", "MYAPP_TIMEOUT", "MYAPP_WORKERS", "MYAPP_TOKEN")
+	src := newRecSource(map[string]any{"myapp.workers": 9, "myapp.port": 9090, "myapp.token": "tok", "myapp.name": "pos"})
+	root, _, err := psApp(t, WithSource(src), WithConfigCommand("")).Build(psServe, psOther, psNeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := src.subscribers()
+	if got := src.looked(); len(got) > 0 {
+		t.Fatalf("preparation looked up %v; no command has run", got)
+	}
+
+	if err := psDispatch(root, "config", "list"); err != nil {
+		t.Fatal(err)
+	}
+	got := src.looked()
+	sort.Strings(got)
+	want := []string{"myapp.host", "myapp.port", "myapp.tags", "myapp.timeout", "myapp.token", "myapp.workers"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("config list lookups = %v, want every plain flag parameter once: %v", got, want)
+	}
+	if psGot.ran {
+		t.Error("config list ran a command function")
+	}
+
+	src.reset()
+	if err := psDispatch(root, "config", "get", "workers"); err != nil {
+		t.Fatal(err)
+	}
+	if got := src.looked(); !reflect.DeepEqual(got, []string{"myapp.workers"}) {
+		t.Errorf("config get workers lookups = %v, want only myapp.workers", got)
+	}
+	src.reset()
+	if err := psDispatch(root, "config", "get", "name"); err == nil {
+		t.Error("config get name: a positional argument resolved as a parameter")
+	}
+	if got := src.looked(); len(got) > 0 {
+		t.Errorf("config get name lookups = %v, want none for a positional argument", got)
+	}
+
+	// Dispatch after the config command stays scoped to the executing command.
+	src.reset()
+	if err := psDispatch(root, "ps-other"); err != nil {
+		t.Fatal(err)
+	}
+	if psGot.workers != 9 {
+		t.Errorf("workers = %d, want 9", psGot.workers)
+	}
+	if got := src.looked(); !reflect.DeepEqual(got, []string{"myapp.workers"}) {
+		t.Errorf("ps-other lookups = %v, want only myapp.workers", got)
+	}
+	if src.subscribers() != subs {
+		t.Errorf("subscribers %d -> %d; the config command must not subscribe", subs, src.subscribers())
 	}
 }
 

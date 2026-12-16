@@ -327,7 +327,9 @@ Venom calls `Lookup` in five places only: when the registry loads, when the
 source reports a change, when a setting is declared on a registry that has
 already loaded, once per dispatch for the executing command's plain
 parameters (see [Configuration resolution](#configuration-resolution)), and
-when the built-in config command reports plain parameters. For
+when the built-in [config command](#the-config-command) reports plain
+parameters: only for those that no environment variable or viper value
+supplies, and in `config get` only for those `KEY` names. For
 settings and live parameters it parses, validates and stores the result
 atomically, so `Get` never touches the source. When the source drops a key,
 the setting falls back to its default. A source value that fails `Parse` or
@@ -597,8 +599,11 @@ $ myapp config check role bogus     # Settings.Check; exits 1 with the error
 It lists every setting, including live parameters (`workers` above), and every
 plain flag parameter of the functions passed to `Execute` or `Build`.
 `COMMAND` identifies the declaring command for plain parameters and is empty
-for settings. Positional arguments are excluded. Rows are sorted by key, then
-command; a shared parameter key has one row per declaring command.
+for settings. The column is written only when the report holds at least one
+plain parameter: an app that reports settings alone gets the five columns
+`KEY`, `VALUE`, `FROM`, `ENV` and `DESCRIPTION`, with no empty column.
+Positional arguments are excluded. Rows are sorted by key, then command; a
+shared parameter key has one row per declaring command.
 
 For `config get KEY`, lookup tries a full setting key, then a setting source
 key, then a plain parameter key, then a plain parameter source key. A setting
@@ -607,19 +612,35 @@ ordered by command, including its command, names, type, description, default,
 value, layer and secret status. `config check KEY VALUE` accepts settings only.
 
 Bare `config` and each subcommand accept `--json`. A JSON list has `settings`
-and `parameters` arrays (including an empty `parameters` array when there are
-none); get has either a `setting` object or a `parameters` array. Parameter
-objects include `command` alongside their names, type, description, default,
-value, layer and secret status.
+and `parameters` arrays, each written `[]` when it is empty, never `null`; get
+has either a `setting` object or a `parameters` array, which holds one object
+for every command that declares the parameter, so none is left out. A
+parameter object carries `key`, then `command`, then its other names, type,
+description, default, value, layer and secret status. A `[]string` default or
+value with no element is `[]`, never `null`.
 
 Plain parameter values are read when the report runs, as if their commands
-were dispatched with no command-line flags: viper's environment, config or
-extension value, then a valid source value, then the annotation default.
-`FROM` is `env`, `config`, `viper`, `source` or `default`; a viper override
-of a key also present in the config file is labelled `config`. Invalid viper
-values are shown unconverted so they can be diagnosed; invalid source values
-are silently skipped. Reporting only reads the source's local cache and
+were dispatched with no command-line flags: an environment variable, a
+config-file value or a value an extension wrote to viper, then a valid source
+value, then the annotation default. `FROM` is `env`, `config`, `viper`,
+`source` or `default`. A flag is never a layer: `config` is given no other
+command's flags, and on a `Build` root that is dispatched more than once, a
+flag an earlier command was given, a `@secret` one included, is not reported
+either. Environment, config-file and viper values that the command's own
+strict conversion would reject are shown unconverted so they can be
+diagnosed; a source value that does not convert is skipped, as at dispatch,
+but without the warning. Reporting reads only the source's local cache and
 does not change later dispatches.
+
+One limit on `FROM`: viper does not say whether a value came from `v.Set`, so
+`config` infers it. A `v.Set` over an environment variable shows as `viper`,
+unless its value equals the variable's text, which shows as `env`. A `v.Set`
+over a key the config file also holds, with no environment variable set, shows
+the set value with `FROM` `config`. And under a `WithEnvPrefix` that is not
+all upper case, a `v.Set` is hidden behind an environment variable named with
+the prefix as written (`myapp_PORT`): `config` shows that variable's value as
+`env`, while the command itself receives the set value. Otherwise a `v.Set`
+or `v.SetDefault` value shows as `viper`.
 
 Values print as the declared type formats them (`worker.memory` above is an
 `int64`). In text, a cell holding a tab, newline or other control character is
