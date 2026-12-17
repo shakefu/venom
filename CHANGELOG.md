@@ -2,6 +2,13 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.11.1 - 2026-12-17
+#### Bug Fixes
+- preserve shared viper flag defaults and resolve WithViper env overrides - (3382cfc) - Jacob Alheid
+- refine config command parameter resolution, redaction and table header - (c27d8e8) - Jacob Alheid, *Claude*
+
+- - -
+
 ## v0.11.0 - 2026-12-12
 #### Features
 - (**config**) report command parameters and value origins - (88bddbb) - Jacob Alheid
