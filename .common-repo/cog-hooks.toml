@@ -1,0 +1,4 @@
+pre_bump_hooks = [
+  "script/bootstrap",
+  "script/build {{version}}",
+]

@@ -759,6 +759,21 @@ and the library to the same version:
 go install github.com/shakefu/venom/cmd/venom@vX.Y.Z
 ```
 
+Or install the generator with [mise](https://mise.jdx.dev) through the
+`github:` backend, keeping the version aligned with `go.mod` (releases after
+`v0.11.1` attach prebuilt archives for `darwin`/`linux` `amd64`/`arm64` and
+`windows/amd64`):
+
+```toml
+# mise.toml
+[tools]
+"github:shakefu/venom" = "X.Y.Z"
+```
+
+```bash
+mise install
+```
+
 Then in your project:
 
 ```bash

@@ -5,7 +5,8 @@ description: >
   (cobra adds its default help and completion commands),
   which accepts an optional package directory, delegates to gen.GenerateWithWarnings with
   standard error as the warning writer, and uses the process's simple error-and-exit
-  policy: the error is printed once and the process exits 1.
+  policy: the error is printed once and the process exits 1. The root reports a version
+  through --version, taken from a link-time stamp, the module build information, or "dev".
 version: v1
 ---
 spec: VenomCli
@@ -14,8 +15,17 @@ INPUT:
 - WHEN: the generate subcommand is selected
   MUST: dispatch to GenerateCommand
   SEE: GenerateCommand
+- MUST: accept a link-time version string in the main.version package variable, set by -ldflags -X main.version, that may be empty
+- MUST: accept Go module build information whose main module version may be empty
 RETURN:
 - MUST: return normally when the root command succeeds
+- MUST: set the root command's Version to the version resolved by CliVersionResolution
+  USES: CliVersionResolution
+SIDE-EFFECT:
+- WHEN: the root command is invoked with --version
+  MUST: write "venom version " followed by the resolved version and a newline to standard output
+- WHEN: the root command is invoked with --version
+  MUST-NOT: write to standard error
 ERROR:
 - WHEN: root.Execute returns an error
   MUST: print that error exactly once, on its own line, to standard error
@@ -23,6 +33,8 @@ ERROR:
   MUST-NOT: 'print cobra''s "Error: " line or the command usage'
 - WHEN: root.Execute returns an error
   MUST: exit with code 1
+INVARIANT:
+- MUST-NOT: resolve the version to an empty string
 ---
 spec: GenerateCommand
 INPUT:
@@ -44,3 +56,13 @@ SIDE-EFFECT:
 ERROR:
 - WHEN: more than one positional argument is supplied
   MUST: return Cobra's MaximumNArgs validation error through root.Execute
+---
+design: CliVersionResolution
+type: algorithm
+content: |
+  Select the first applicable result:
+  1. The link-time main.version when it is nonempty.
+  2. The build information main module version when it is nonempty and not "(devel)".
+  3. "dev".
+  When debug.ReadBuildInfo reports no build information, treat the main module
+  version as empty.

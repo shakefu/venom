@@ -1,2 +1,3 @@
-tag_prefix = "v"
 ignore_merge_commits = true
+pre_bump_hooks = ["script/bootstrap", "script/build {{version}}"]
+tag_prefix = "v"
