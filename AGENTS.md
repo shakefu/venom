@@ -31,7 +31,8 @@ extension hooks, `Build`, version reporting, troubleshooting).
   `-update` flag, so edit the expected file by hand. `gen/compiled_test.go`
   compiles temporary modules against this checkout with the `go` command.
 - `cmd/venom/` — the `venom` binary; `venom generate [dir]` wraps
-  `gen.GenerateWithWarnings`, sending warnings to standard error.
+  `gen.GenerateWithWarnings`, sending warnings to standard error, and
+  `venom --version` reports `-X main.version`, module build info or `dev`.
 - `example/` — seven runnable programs (`basic/`, `subcommands/`,
   `extensions/`, `build/`, `settings/`, `livesource/`, `toxin/`; README
   "Documentation" describes them), each with its `venom_gen.go` committed.
@@ -49,15 +50,21 @@ extension hooks, `Build`, version reporting, troubleshooting).
 - `script/` — scripts-to-rule-them-all: `script/.harness` and the phase
   stubs come from common-repo (via `common-repo/mise`); venom's own steps
   are the drop-ins in `script/.<phase>/NN-name.sh`. `script/lint` and
-  `script/build` are venom-owned extras outside the harness.
+  `script/build` are venom-owned extras outside the harness;
+  `script/build <version>` (or `--release`) cross-compiles release archives
+  and `checksums.txt` into `dist/`.
 - `.common-repo.yaml` — consumes `common-repo/semantic-release`,
   `common-repo/mise` and `common-repo/renovate`. Managed files (do not
   hand-edit; change the upstream ref and run `common-repo apply`):
-  `release.yaml`, `conventional-commits.yaml`, `renovate.yaml`,
-  `.github/renovate-global.json`, `.common-repo/`, `cog.toml`,
+  `conventional-commits.yaml`, `renovate.yaml`,
+  `.github/renovate-global.json`, `.common-repo/mise-action.yaml`,
   `script/.harness`, the `script/` stubs, `script/.bootstrap/10-mise.sh`.
   Merged (venom's content plus the upstream's): `.pre-commit-config.yaml`,
-  `pre-commit.yaml`. Venom-owned: `ci.yaml` and the other drop-ins.
+  `pre-commit.yaml`, `release.yaml` (composited from upstream
+  `release.yaml` + `.common-repo/mise-action.yaml`), `cog.toml`
+  (composited from upstream `cog.toml` + `.common-repo/cog-hooks.toml`).
+  Venom-owned: `ci.yaml`, `.common-repo/cog-hooks.toml` and the other
+  drop-ins.
 - `mise.toml` / `mise.lock` — the toolchain (Go, prek, cocogitto, yass,
   common-repo); keep the Go pin in sync with `.go-version`. After changing
   `mise.toml`, run `mise lock` and commit the lockfile.
@@ -90,11 +97,13 @@ extension hooks, `Build`, version reporting, troubleshooting).
   Never `--no-verify`; fix the failure and commit again.
 - Conventional commits, enforced by the `conventional-pre-commit` commit-msg
   hook and the `Commits` CI job (`cog check --from-latest-tag`). On push to
-  `main`, `release.yaml` re-runs `ci.yaml`, then `cog bump --auto` tags
-  `vX.Y.Z` and publishes a GitHub release: `fix:` patch, `feat:` minor, `!`
-  or `BREAKING CHANGE` major — the commit type sets the release. Tags carry
-  the `v` prefix (`cog.toml`) so Go modules resolve them; tags before
-  `v0.5.2` are unprefixed and ignored by cog.
+  `main`, `release.yaml` re-runs `ci.yaml` and installs `mise`, then
+  `cog bump --auto` runs `pre_bump_hooks` (`script/bootstrap` and
+  `script/build {{version}}`) to populate `dist/*`, tags `vX.Y.Z` and
+  publishes a GitHub release with `dist/*` attached: `fix:` patch, `feat:`
+  minor, `!` or `BREAKING CHANGE` major — the commit type sets the release.
+  Tags carry the `v` prefix (`cog.toml`) so Go modules resolve them; tags
+  before `v0.5.2` are unprefixed and ignored by cog.
 - The `main` ruleset requires the `Commits`, `Pre-commit` and `Unit`
   checks; keep those job names. `ci.yaml`, `pre-commit.yaml` and
   `conventional-commits.yaml` run on pull requests (and `ci.yaml` via
@@ -119,6 +128,7 @@ script/test        # yass validate + lint, go test ./..., gofmt + go vet,
 script/cibuild     # what CI's Unit job runs (= script/test)
 script/lint        # prek run --all-files (gofmt, go vet, go build, hygiene)
 script/build       # go build ./... && go build -o bin/venom ./cmd/venom
+                   # (script/build <ver>: release archives into dist/)
 common-repo diff   # managed files vs .common-repo.yaml (CI Validate job)
 ```
 

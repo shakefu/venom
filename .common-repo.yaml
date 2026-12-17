@@ -36,7 +36,22 @@
 - repo:
     url: https://github.com/common-repo/mise
     ref: v0.1.0
+# Bootstrap installs the locked tools after checkout; mise and its shims
+# are already on PATH from this action, even with position: start.
+- yaml:
+    source: .common-repo/mise-action.yaml
+    dest: .github/workflows/release.yaml
+    path: jobs.release.steps
+    array_mode: merge_by_key
+    position: start
+- toml:
+    source: .common-repo/cog-hooks.toml
+    dest: cog.toml
+    array_mode: append
+    preserve-comments: true
 - template-vars:
     GH_APP_ID_SECRET: BOT_CLIENT_ID
     GH_APP_KEY_SECRET: BOT_PRIVATE_KEY
     GH_APP_OWNER: shakefu
+- template:
+    - .github/workflows/release.yaml
