@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.12.0 - 2026-12-18
+#### Features
+- (**cli**) publish generator release binaries - (9f2652e) - Jacob Alheid
+
+- - -
+
 ## v0.11.1 - 2026-12-17
 #### Bug Fixes
 - preserve shared viper flag defaults and resolve WithViper env overrides - (3382cfc) - Jacob Alheid
