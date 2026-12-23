@@ -62,7 +62,7 @@ func main() {
 	// Dispatch yourself. This example uses cobra's native dispatch (no fang
 	// styling). To keep fang's styled help, replace the line below with:
 	//
-	//	import "github.com/charmbracelet/fang"
+	//	import "charm.land/fang/v2"
 	//	err := fang.Execute(ctx, root, fang.WithVersion("custom-1.0.0"))
 	ctx := context.Background()
 	if err := root.ExecuteContext(ctx); err != nil {

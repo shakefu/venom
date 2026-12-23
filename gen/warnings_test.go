@@ -152,7 +152,7 @@ import (
 	"io"
 	"text/template"
 
-	"github.com/charmbracelet/fang"
+	"charm.land/fang/v2"
 	"github.com/shakefu/venom"
 	"github.com/spf13/cobra"
 )

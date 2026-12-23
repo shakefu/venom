@@ -139,7 +139,7 @@ arguments after `--` to it; `script/test --list` lists the drop-ins.
 
 - `spf13/cobra` and `spf13/pflag` — command tree and flags.
 - `spf13/viper` — value resolution: flag > env > config file > `@default`.
-- `charmbracelet/fang` — styled help, completions, man pages and dispatch in
+- `charm.land/fang/v2` — styled help, completions, man pages and dispatch in
   `Execute`; `Build` returns the cobra root and viper instance instead.
 
 ## Maintaining this index
