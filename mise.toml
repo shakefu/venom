@@ -3,7 +3,7 @@
 # bundle via jdx/mise-action. Go's pin must stay in sync with
 # .go-version, which goenv and actions/setup-go read.
 [tools]
-go = "1.26.11" # keep in sync with .go-version
+go = "1.26.12" # keep in sync with .go-version
 prek = "0.5.10"
 cocogitto = "7.0.0"
 "github:shakefu/yass" = "0.16.1"
