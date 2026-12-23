@@ -31,7 +31,7 @@ import (
 	"context"
 	"log"
 
-	"github.com/charmbracelet/fang"
+	"charm.land/fang/v2"
 	"github.com/shakefu/venom"
 )
 ` + commandFuncs + `
@@ -55,7 +55,7 @@ func run(ctx context.Context, opts ...venom.Option) error {
 import (
 	"context"
 
-	"github.com/charmbracelet/fang"
+	"charm.land/fang/v2"
 	"github.com/shakefu/venom"
 )
 ` + commandFuncs + `
