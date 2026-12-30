@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.12.1 - 2026-12-30
+#### Bug Fixes
+- (**deps**) migrate to charm.land/fang/v2 and refresh Go dependencies - (4008870) - Jacob Alheid
+#### Miscellaneous Chores
+- (**deps**) bump Go toolchain pin to 1.26.12 - (72cc93c) - Jacob Alheid
+
+- - -
+
 ## v0.12.0 - 2026-12-18
 #### Features
 - (**cli**) publish generator release binaries - (9f2652e) - Jacob Alheid
