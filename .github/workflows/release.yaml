@@ -42,7 +42,7 @@ jobs:
         cache: true
     - name: Generate app token
       id: app-token
-      uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
       with:
         client-id: ${{ secrets.BOT_CLIENT_ID }}
         private-key: ${{ secrets.BOT_PRIVATE_KEY }}
@@ -191,7 +191,7 @@ jobs:
         fi
     - name: Install prek
       if: steps.plan.outputs.is-release == 'true'
-      uses: j178/prek-action@44924fe9ef4a6f88253c4b6b1bf11c689d3ce53d
+      uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2
       with:
         install-only: 'true'
     - name: Fix bump formatting
